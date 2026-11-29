@@ -44,8 +44,8 @@ func TestBackfillSharedResourcesIsIdempotentAtDatabaseBoundary(t *testing.T) {
 	now := time.Date(2026, 8, 9, 0, 0, 0, 0, time.UTC)
 	item := legacyShareGrant{ID: "share-1", OwnerUserID: "owner-1", Path: "//team/docs/", IsDir: true, Permissions: "read", Status: "active", CreatedAt: now, UpdatedAt: now}
 	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO internal_shared_resources").WithArgs(sharedResourceID("owner-1", "/team/docs", true), "owner-1", "/team/docs", true, now, now).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO internal_share_grants").WithArgs("share-1", sharedResourceID("owner-1", "/team/docs", true), "read", nil, "active", now, now).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("INSERT INTO internal_shared_resources").WithArgs(sharedResourceID("owner-1", "/team/docs", true), "owner-1", "/team/docs", true, now, now, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("existing-resource"))
+	mock.ExpectExec("INSERT INTO internal_share_grants").WithArgs("share-1", "existing-resource", "read", nil, "active", now, now).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	if err := backfillSharedResources(context.Background(), db, []legacyShareGrant{item}); err != nil {
 		t.Fatalf("backfillSharedResources: %v", err)

@@ -3,7 +3,10 @@ package database
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
+
 	"fmt"
+	"github.com/google/uuid"
 	"path"
 	"strings"
 	"time"
@@ -11,11 +14,32 @@ import (
 
 const shareResourceReconcileLockID int64 = 846273910528
 
-type legacySharedResourceGrant struct {
-	id, ownerUserID, resourcePath, permissions, status string
-	isDir                                              bool
-	expiresAt                                          *time.Time
-	createdAt, updatedAt                               time.Time
+// LegacyShareGrant contains the persisted fields needed to project a directed share.
+type LegacyShareGrant struct {
+	ID, OwnerUserID, Path, Permissions, Status string
+	IsDir                                      bool
+	ExpiresAt                                  *time.Time
+	CreatedAt, UpdatedAt                       time.Time
+}
+
+// ProjectShareGrant reuses the resource at the current path, including after a rename.
+func ProjectShareGrant(ctx context.Context, tx *sql.Tx, item LegacyShareGrant) error {
+	normalized := normalizeSharedResourcePath(item.Path)
+	preferredID := sharedResourceID(item.OwnerUserID, normalized, item.IsDir)
+	var id string
+	err := tx.QueryRowContext(ctx, `INSERT INTO internal_shared_resources
+    (id, owner_user_id, normalized_path, is_dir, created_at, updated_at)
+    VALUES (CASE WHEN EXISTS (SELECT 1 FROM internal_shared_resources WHERE id=$1 AND normalized_path<>$3)
+                 THEN $7 ELSE $1 END, $2, $3, $4, $5, $6)
+    ON CONFLICT (owner_user_id, normalized_path, is_dir) DO UPDATE SET normalized_path=EXCLUDED.normalized_path
+    RETURNING id`, preferredID, item.OwnerUserID, normalized, item.IsDir, item.CreatedAt, item.UpdatedAt, "shr_"+uuid.NewString()).Scan(&id)
+	if err != nil {
+		return fmt.Errorf("resolve shared resource for %s: %w", item.ID, err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO internal_share_grants
+    (id, resource_id, legacy_share_id, permissions, expires_at, status, created_at, updated_at)
+    VALUES ($1,$2,$1,$3,$4,$5,$6,$7) ON CONFLICT (legacy_share_id) DO NOTHING`, item.ID, id, item.Permissions, item.ExpiresAt, item.Status, item.CreatedAt, item.UpdatedAt)
+	return err
 }
 
 // ReconcileSharedResources makes the V3 projection complete before this
@@ -33,10 +57,10 @@ func (p *PostgresDB) ReconcileSharedResources(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load legacy shares: %w", err)
 	}
-	items := []legacySharedResourceGrant{}
+	items := []LegacyShareGrant{}
 	for rows.Next() {
-		var item legacySharedResourceGrant
-		if err := rows.Scan(&item.id, &item.ownerUserID, &item.resourcePath, &item.isDir, &item.permissions, &item.expiresAt, &item.status, &item.createdAt, &item.updatedAt); err != nil {
+		var item LegacyShareGrant
+		if err := rows.Scan(&item.ID, &item.OwnerUserID, &item.Path, &item.IsDir, &item.Permissions, &item.ExpiresAt, &item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan legacy share: %w", err)
 		}
@@ -46,13 +70,8 @@ func (p *PostgresDB) ReconcileSharedResources(ctx context.Context) error {
 		return fmt.Errorf("close legacy share rows: %w", err)
 	}
 	for _, item := range items {
-		normalizedPath := normalizeSharedResourcePath(item.resourcePath)
-		resourceID := sharedResourceID(item.ownerUserID, normalizedPath, item.isDir)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO internal_shared_resources (id, owner_user_id, normalized_path, is_dir, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (owner_user_id, normalized_path, is_dir) DO NOTHING`, resourceID, item.ownerUserID, normalizedPath, item.isDir, item.createdAt, item.updatedAt); err != nil {
-			return fmt.Errorf("upsert shared resource %s: %w", item.id, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO internal_share_grants (id, resource_id, legacy_share_id, permissions, expires_at, status, created_at, updated_at) VALUES ($1,$2,$1,$3,$4,$5,$6,$7) ON CONFLICT (legacy_share_id) DO NOTHING`, item.id, resourceID, item.permissions, item.expiresAt, item.status, item.createdAt, item.updatedAt); err != nil {
-			return fmt.Errorf("upsert shared grant %s: %w", item.id, err)
+		if err := ProjectShareGrant(ctx, tx, item); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE internal_share_audiences a SET grant_id = g.id FROM internal_share_grants g WHERE g.legacy_share_id = a.share_id AND a.grant_id IS DISTINCT FROM g.id`); err != nil {

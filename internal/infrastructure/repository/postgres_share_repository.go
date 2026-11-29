@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path"
+	"time"
 
 	"github.com/yeying-community/warehouse/internal/domain/share"
 )
@@ -63,6 +64,12 @@ func (r *PostgresShareRepository) Create(ctx context.Context, item *share.ShareI
 	return nil
 }
 
+// share_items.expires_at stores the service's local wall clock without a zone.
+func shareExpiryInLocalZone(wall time.Time) *time.Time {
+	value := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), wall.Nanosecond(), time.Local)
+	return &value
+}
+
 // GetByToken 根据 token 获取分享记录
 func (r *PostgresShareRepository) GetByToken(ctx context.Context, token string) (*share.ShareItem, error) {
 	query := `
@@ -96,7 +103,7 @@ func (r *PostgresShareRepository) GetByToken(ctx context.Context, token string) 
 		return nil, fmt.Errorf("failed to get share item: %w", err)
 	}
 	if expiresAt.Valid {
-		item.ExpiresAt = &expiresAt.Time
+		item.ExpiresAt = shareExpiryInLocalZone(expiresAt.Time)
 	}
 	item.Mode = normalizeLoadedShareMode(item.Mode)
 	return item, nil
@@ -140,7 +147,7 @@ func (r *PostgresShareRepository) GetByUserID(ctx context.Context, userID string
 			return nil, fmt.Errorf("failed to scan share item: %w", err)
 		}
 		if expiresAt.Valid {
-			item.ExpiresAt = &expiresAt.Time
+			item.ExpiresAt = shareExpiryInLocalZone(expiresAt.Time)
 		}
 		item.Mode = normalizeLoadedShareMode(item.Mode)
 		items = append(items, item)

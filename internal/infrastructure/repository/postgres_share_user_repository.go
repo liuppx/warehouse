@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/yeying-community/warehouse/internal/domain/shareuser"
+	"github.com/yeying-community/warehouse/internal/infrastructure/database"
 )
 
 type UserShareAudience struct {
@@ -38,10 +39,18 @@ type UserShareReferenceRepository interface {
 
 func (r *PostgresUserShareRepository) DeletePathsForOwner(ctx context.Context, ownerID, rootPath string) error {
 	query := `DELETE FROM internal_share_items WHERE owner_user_id = $1 AND (path = $2 OR LEFT(path, CHAR_LENGTH($2) + 1) = $2 || '/')`
-	if _, err := r.db.ExecContext(ctx, query, ownerID, rootPath); err != nil {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM internal_shared_resources WHERE owner_user_id=$1 AND (normalized_path=$2 OR left(normalized_path,length($2)+1)=$2||'/')`, ownerID, rootPath); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, query, ownerID, rootPath); err != nil {
 		return fmt.Errorf("failed to delete share references for owner path: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // PostgresUserShareRepository PostgreSQL 实现
@@ -88,10 +97,18 @@ func (r *PostgresUserShareRepository) CreateWithAudiences(ctx context.Context, i
 		return fmt.Errorf("failed to create internal share item: %w", err)
 	}
 
+	if err := database.ProjectShareGrant(ctx, tx, database.LegacyShareGrant{
+		ID: item.ID, OwnerUserID: item.OwnerUserID, Path: item.Path, IsDir: item.IsDir,
+		Permissions: item.Permissions, ExpiresAt: item.ExpiresAt, Status: "active",
+		CreatedAt: item.CreatedAt, UpdatedAt: item.CreatedAt,
+	}); err != nil {
+		return fmt.Errorf("project directed share: %w", err)
+	}
+
 	insertAudienceQuery := `
 		INSERT INTO internal_share_audiences (
-			id, share_id, audience_type, target_user_id, target_wallet_address, source_group_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7)
+			id, share_id, grant_id, audience_type, target_user_id, target_wallet_address, source_group_id, created_at
+		) VALUES ($1,$2,$2,$3,$4,$5,$6,$7)
 		ON CONFLICT (id) DO NOTHING
 	`
 	for _, aud := range normalizedAudiences {
@@ -319,10 +336,18 @@ func (r *PostgresUserShareRepository) UpdatePathsForOwnerMove(ctx context.Contex
 		  AND status = 'active'
 		  AND (path = $2 OR LEFT(path, CHAR_LENGTH($2) + 1) = $2 || '/')
 	`
-	if _, err := r.db.ExecContext(ctx, query, ownerID, fromPath, toPath, path.Base(toPath)); err != nil {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE internal_shared_resources SET normalized_path=$3||substr(normalized_path,length($2)+1),updated_at=NOW() WHERE owner_user_id=$1 AND (normalized_path=$2 OR left(normalized_path,length($2)+1)=$2||'/')`, ownerID, fromPath, toPath); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, query, ownerID, fromPath, toPath, path.Base(toPath)); err != nil {
 		return fmt.Errorf("failed to update share paths for owner move: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (r *PostgresUserShareRepository) DeleteByID(ctx context.Context, id string) error {
