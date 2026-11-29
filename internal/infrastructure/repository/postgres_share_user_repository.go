@@ -38,17 +38,22 @@ type UserShareReferenceRepository interface {
 }
 
 func (r *PostgresUserShareRepository) DeletePathsForOwner(ctx context.Context, ownerID, rootPath string) error {
-	query := `DELETE FROM internal_share_items WHERE owner_user_id = $1 AND (path = $2 OR LEFT(path, CHAR_LENGTH($2) + 1) = $2 || '/')`
+	pathFilter := `(path = $2 OR LEFT(path, CHAR_LENGTH($2) + 1) = $2 || '/')`
+	resourceFilter := `(normalized_path = $2 OR LEFT(normalized_path, CHAR_LENGTH($2) + 1) = $2 || '/')`
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to begin share reference cleanup: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM internal_shared_resources WHERE owner_user_id=$1 AND (normalized_path=$2 OR left(normalized_path,length($2)+1)=$2||'/')`, ownerID, rootPath); err != nil {
-		return err
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM internal_share_grants WHERE legacy_share_id IN (SELECT id FROM internal_share_items WHERE owner_user_id=$1 AND `+pathFilter+`)`, ownerID, rootPath); err != nil {
+		return fmt.Errorf("failed to delete grants for owner path: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, query, ownerID, rootPath); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM internal_share_items WHERE owner_user_id=$1 AND `+pathFilter, ownerID, rootPath); err != nil {
 		return fmt.Errorf("failed to delete share references for owner path: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM internal_shared_resources r WHERE r.owner_user_id=$1 AND `+resourceFilter+` AND NOT EXISTS (SELECT 1 FROM internal_share_grants g WHERE g.resource_id=r.id)`, ownerID, rootPath); err != nil {
+		return fmt.Errorf("failed to delete ungranted resources for owner path: %w", err)
 	}
 	return tx.Commit()
 }
