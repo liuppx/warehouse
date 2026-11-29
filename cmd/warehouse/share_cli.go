@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
@@ -16,12 +15,7 @@ import (
 
 // legacyShareGrant is deliberately limited to the fields needed to seed V3.
 // The legacy tables remain the runtime authority until a later dual-read rollout.
-type legacyShareGrant struct {
-	ID, OwnerUserID, Path, Permissions, Status string
-	IsDir                                      bool
-	ExpiresAt                                  *time.Time
-	CreatedAt, UpdatedAt                       time.Time
-}
+type legacyShareGrant = database.LegacyShareGrant
 
 type shareResourceVerifyResult struct {
 	Command          string `json:"command"`
@@ -229,13 +223,8 @@ func backfillSharedResources(ctx context.Context, db *sql.DB, items []legacyShar
 	}
 	defer tx.Rollback()
 	for _, item := range items {
-		normalizedPath := normalizeSharedResourcePath(item.Path)
-		resourceID := sharedResourceID(item.OwnerUserID, normalizedPath, item.IsDir)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO internal_shared_resources (id, owner_user_id, normalized_path, is_dir, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (owner_user_id, normalized_path, is_dir) DO NOTHING`, resourceID, item.OwnerUserID, normalizedPath, item.IsDir, item.CreatedAt, item.UpdatedAt); err != nil {
-			return fmt.Errorf("insert shared resource for legacy share %s: %w", item.ID, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO internal_share_grants (id, resource_id, legacy_share_id, permissions, expires_at, status, created_at, updated_at) VALUES ($1, $2, $1, $3, $4, $5, $6, $7) ON CONFLICT (legacy_share_id) DO NOTHING`, item.ID, resourceID, item.Permissions, item.ExpiresAt, item.Status, item.CreatedAt, item.UpdatedAt); err != nil {
-			return fmt.Errorf("insert grant for legacy share %s: %w", item.ID, err)
+		if err := database.ProjectShareGrant(ctx, tx, item); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
