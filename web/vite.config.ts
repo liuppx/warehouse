@@ -57,6 +57,7 @@ export default defineConfig(({ command, mode }) => {
     // base: command === 'serve' ? '' : "/" + VITE_ENV_BASE_URL + "/",
     base: command === 'serve' ? '' : "./",
     server: {
+      port: 5125,
       proxy: {
         // API 请求保持 /api 前缀
         '/api': {
