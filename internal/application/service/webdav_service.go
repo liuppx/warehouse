@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
@@ -40,7 +41,8 @@ type WebDAVService struct {
 	mutationRecorder MutationRecorder
 	assetSpace       *assetspace.Manager
 	logger           *zap.Logger
-	lockSystem       webdav.LockSystem
+	locksMu          sync.Mutex
+	locksByDirectory map[string]webdav.LockSystem
 	recycleDir       string // 回收站目录
 }
 
@@ -104,9 +106,22 @@ func NewWebDAVService(
 		mutationRecorder: mutationRecorder,
 		assetSpace:       assetspace.NewManager(cfg, logger),
 		logger:           logger,
-		lockSystem:       webdav.NewMemLS(),
+		locksByDirectory: make(map[string]webdav.LockSystem),
 		recycleDir:       recycleDir,
 	}
+}
+
+// WebDAV lock names are relative to the filesystem root of the handler.
+func (s *WebDAVService) directoryLocks(directory string) webdav.LockSystem {
+	root := filepath.Clean(directory)
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	locks := s.locksByDirectory[root]
+	if locks == nil {
+		locks = webdav.NewMemLS()
+		s.locksByDirectory[root] = locks
+	}
+	return locks
 }
 
 // ServeHTTP 处理 WebDAV 请求
@@ -205,7 +220,7 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handler := &webdav.Handler{
 		Prefix:     s.config.WebDAV.Prefix,
 		FileSystem: unicodeFS,
-		LockSystem: s.lockSystem,
+		LockSystem: s.directoryLocks(userDir),
 		Logger:     s.createLogger(u.Username),
 	}
 
