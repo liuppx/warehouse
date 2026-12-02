@@ -112,7 +112,7 @@ func (fsys *UnicodeFileSystem) Mkdir(ctx context.Context, name string, perm os.F
 		return os.ErrPermission
 	}
 	fullPath := filepath.Join(fsys.dir, name)
-	return os.MkdirAll(fullPath, perm)
+	return os.Mkdir(fullPath, perm)
 }
 
 // Rename 重命名/移动文件

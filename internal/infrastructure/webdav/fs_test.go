@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -13,6 +14,30 @@ import (
 
 	xwebdav "golang.org/x/net/webdav"
 )
+
+func TestMKCOLCreatesOnlyANewCollection(t *testing.T) {
+	t.Parallel()
+	handler := &xwebdav.Handler{
+		Prefix:     "/dav",
+		FileSystem: NewUnicodeFileSystem(t.TempDir()),
+		LockSystem: xwebdav.NewMemLS(),
+	}
+	for _, step := range []struct {
+		path   string
+		status int
+	}{
+		{"/dav/sync/lock", http.StatusConflict},
+		{"/dav/sync", http.StatusCreated},
+		{"/dav/sync/lock", http.StatusCreated},
+		{"/dav/sync/lock", http.StatusMethodNotAllowed},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest("MKCOL", step.path, nil))
+		if response.Code != step.status {
+			t.Fatalf("MKCOL %s returned %d, want %d", step.path, response.Code, step.status)
+		}
+	}
+}
 
 func TestVirtualFileIsVisibleReadableAndReadOnly(t *testing.T) {
 	t.Parallel()
