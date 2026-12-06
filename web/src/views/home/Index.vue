@@ -37,7 +37,7 @@ import ShareTableView from './components/ShareTableView.vue'
 import SharedWithMeTableView from './components/SharedWithMeTableView.vue'
 import RecycleTableView from './components/RecycleTableView.vue'
 import type { CipherSuiteOption, DropEntry, FileItem, UploadItem, UploadTask } from './types'
-import userGuideMarkdown from '../../../../docs/产品概览/用户指南.md?raw'
+import userGuideMarkdown from '../../../../docs/clients/用户指南.md?raw'
 
 const FilePreviewDialog = defineAsyncComponent(() => import('./components/FilePreviewDialog.vue'))
 const DAV_PREFIX = normalizeDavPrefix((import.meta as any)?.env?.VITE_WEBDAV_PREFIX || '/dav')
@@ -5531,14 +5531,14 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
-const HELP_DOC_BASE_URL = 'https://github.com/yeying-community/warehouse/blob/main/docs/'
+const HELP_DOCUMENT_URL = 'https://github.com/yeying-community/warehouse/blob/main/docs/clients/用户指南.md'
 
 function resolveHelpDocumentHref(href: string): string {
   const value = href.trim()
   if (/^https?:\/\//i.test(value)) return value
-  if (value.startsWith('./') || value.startsWith('../')) {
+  if (value.startsWith('./') || value.startsWith('../') || value.startsWith('#')) {
     try {
-      return new URL(value, HELP_DOC_BASE_URL).toString()
+      return new URL(value, HELP_DOCUMENT_URL).toString()
     } catch {
       return ''
     }

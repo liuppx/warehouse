@@ -4,7 +4,7 @@
 
 ## 1. 当前状态
 
-HTTP Tool 当前复用 Warehouse 用户态 Bearer JWT：
+HTTP Tool 支持 Warehouse 用户登录 JWT 和独立 Tool credential。使用登录 JWT 验证时，请求头如下。
 
 ```http
 Authorization: Bearer <Warehouse 登录 JWT>
@@ -28,14 +28,14 @@ YEYING_WAREHOUSE_TOKEN=<Warehouse 登录 JWT>
 | S3 access key/secret | S3 Signature V4 | 不可以 |
 | Node 内部 AK/SK | Node 服务调用 | 不可以 |
 
-## 2. Tool credential 目标
+## 2. Tool credential 的访问范围
 
-后续增加独立的短期 scoped Tool credential。它不是用户密码、钱包私钥、WebDAV 密钥或 S3 secret，至少包含：
+当前开放用户自助管理短期 Tool credential。凭证包含主体、操作、路径前缀、有效期和状态。以下示例展示这些属性。
 
 ```yaml
 credentialId: wt_...
-subjectType: user | service
-subjectId: <user-or-service-id>
+subjectType: user
+subjectId: <user-id>
 scopes:
   - asset:read
   - asset:write
@@ -55,15 +55,15 @@ Warehouse 仍是最终权限裁决者。凭证范围不能绕过用户权限、U
 
 ## 3. 生命周期
 
-1. 已认证用户或受控管理员创建 Tool credential，必须明确名称、路径前缀、动作和过期时间。
+1. 用户使用登录 JWT 创建 Tool credential，提供名称、路径前缀、动作和过期时间。
 2. Warehouse 返回一次性 secret；调用方立即存入 Secret Manager 或本地受保护环境变量。
 3. 每次 Tool 请求校验状态、过期时间、主体、动作和规范化后的路径。
-4. 创建者或管理员可以撤销；撤销立即生效，不允许删除后继续使用。
+4. 用户可撤销自己管理的凭证，撤销立即生效。
 5. 认证失败、越权、过期和撤销分别记录稳定错误码与审计事件，但不记录 secret 或请求正文。
 
-## 4. 计划接口
+## 4. 管理接口
 
-第一阶段只开放用户自助管理接口，路径建议为：
+使用用户登录 JWT 调用管理接口，字段以 [OpenAPI](../openapi/warehouse.openapi.yaml) 为准。
 
 ```text
 POST /api/v1/public/tools/credentials
@@ -71,7 +71,7 @@ GET  /api/v1/public/tools/credentials
 POST /api/v1/public/tools/credentials/{id}/revoke
 ```
 
-创建请求至少包括：
+创建请求示例。
 
 ```json
 {
