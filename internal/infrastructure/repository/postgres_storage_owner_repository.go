@@ -76,6 +76,48 @@ func (r *PostgresStorageOwnerRepository) ReplicaRevision(ctx context.Context, ow
 	return revision, err
 }
 
+// PromoteReplica publishes the new assignment only after restore succeeds.
+// The caller fences the source and runs restore on the offline target.
+func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, ownerID, source, target string, epoch int64, restore func(StorageOwnerAssignment, string, int64) error) error {
+	tx, err := r.lockDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var assignment StorageOwnerAssignment
+	var usedSpace int64
+	var revision string
+	err = tx.QueryRowContext(ctx, `SELECT `+storageOwnerColumns+`, users.used_space
+		FROM cluster_storage_owners AS owners JOIN users ON users.id = owners.owner_user_id
+		WHERE owners.owner_user_id = $1 AND owners.directory = users.directory
+		AND owners.node_id = $2 AND owners.replica_node_id = $3 AND owners.epoch = $4
+		AND EXISTS (SELECT 1 FROM cluster_nodes WHERE node_id = $3 AND role = 'cluster')
+		FOR UPDATE OF owners NOWAIT FOR SHARE OF users NOWAIT`, ownerID, source, target, epoch).
+		Scan(&assignment.NodeID, &assignment.Epoch, &assignment.Directory, &assignment.ReplicaNodeID, &usedSpace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStorageOwnerUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	// Read the revision in a fresh statement after acquiring the owner lock.
+	// The revision is committed separately before each source write.
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM cluster_storage_revisions WHERE owner_user_id = $1), '')`, ownerID).Scan(&revision)
+	if err != nil {
+		return err
+	}
+	if err := restore(assignment, revision, usedSpace); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE cluster_storage_owners
+		SET node_id = $2, epoch = epoch + 1, replica_node_id = NULL, frozen = FALSE
+		WHERE owner_user_id = $1`, ownerID, target)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Pin holds the current assignment until the local request finishes.
 func (r *PostgresStorageOwnerRepository) Pin(ctx context.Context, ownerID string, expected StorageOwnerAssignment, write bool) (func(), error) {
 	return r.pin(ctx, ownerID, expected, write, write)

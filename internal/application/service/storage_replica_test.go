@@ -91,3 +91,25 @@ func TestStorageReplicaArchiveStaysInsideOwnerDirectory(t *testing.T) {
 		t.Fatal("archive accepted a symbolic link")
 	}
 }
+
+func TestRestoreStorageSnapshotRejectsPathOutsideArchiveRoots(t *testing.T) {
+	root := t.TempDir()
+	stage := filepath.Join(root, "stage")
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var payload bytes.Buffer
+	writer := tar.NewWriter(&payload)
+	if err := writer.WriteHeader(&tar.Header{Name: "../outside", Mode: 0o600, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractStorageSnapshot(context.Background(), stage, bytes.NewReader(payload.Bytes()), snapshotHash(payload.Bytes())); err == nil {
+		t.Fatal("unsafe archive path was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(root, "outside")); !os.IsNotExist(err) {
+		t.Fatalf("unsafe archive path was created: %v", err)
+	}
+}

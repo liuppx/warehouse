@@ -210,7 +210,8 @@ func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository
 	req.Header.Set(middleware.InternalNodeIDHeader, s.cfg.Node.ID)
 	req.Header.Set(middleware.InternalTimestampHeader, timestamp)
 	req.Header.Set(middleware.InternalSignatureHeader, middleware.SignInternalRequest(req.Method, path, s.cfg.Node.ID, timestamp, "", s.cfg.Node.ForwardingSecret))
-	if current != "" {
+	// Archives created before checksum persistence are refreshed once.
+	if current != "" && readSnapshotChecksum(directory, current) != "" {
 		req.Header.Set("If-None-Match", "\""+current+"\"")
 	}
 	resp, err := s.client.Do(req)
@@ -247,7 +248,8 @@ func (s *StorageReplica) receiveSnapshot(ctx context.Context, resp *http.Respons
 	if _, err := io.Copy(io.MultiWriter(target, digest), resp.Body); err != nil {
 		return err
 	}
-	if hex.EncodeToString(digest.Sum(nil)) != resp.Trailer.Get(snapshotDigestHeader) {
+	checksum := hex.EncodeToString(digest.Sum(nil))
+	if checksum != resp.Trailer.Get(snapshotDigestHeader) {
 		return fmt.Errorf("snapshot checksum missing or invalid")
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -267,7 +269,19 @@ func (s *StorageReplica) receiveSnapshot(ctx context.Context, resp *http.Respons
 	if err := target.Close(); err != nil {
 		return err
 	}
+	if err := atomicfile.WriteAll(filepath.Join(directory, version+".sha256"), strings.NewReader(checksum+"\n"), 0o600); err != nil {
+		return err
+	}
 	return atomicfile.WriteAll(filepath.Join(directory, "current"), strings.NewReader(version+"\n"), 0o600)
+}
+
+func readSnapshotChecksum(dir, version string) string {
+	data, err := os.ReadFile(filepath.Join(dir, version+".sha256"))
+	checksum := strings.TrimSpace(string(data))
+	if err != nil || !validSnapshotHash(checksum) {
+		return ""
+	}
+	return checksum
 }
 
 func snapshotVersion(ownerID string, assignment repository.StorageOwnerAssignment, revision string) string {
@@ -309,7 +323,7 @@ func cleanupSnapshots(dir, current string) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		version := strings.TrimSuffix(name, ".tar")
+		version := strings.TrimSuffix(strings.TrimSuffix(name, ".sha256"), ".tar")
 		obsolete := current != "" && version != name && version != current && validSnapshotHash(version)
 		if obsolete || strings.HasPrefix(name, "._upload-") {
 			if err := os.Remove(filepath.Join(dir, name)); err != nil {
