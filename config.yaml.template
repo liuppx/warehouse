@@ -28,12 +28,14 @@ database:
 # Node Configuration
 node:
   id: ""
-  role: "active" # active or standby
+  role: "active" # active, standby 或 cluster（试点）
   advertise_url: "" # 当前节点对其他实例暴露的 internal 基地址，例如 http://127.0.0.1:6065
+  forwarding_secret: "" # cluster 节点共用，建议通过 WEBDAV_NODE_FORWARDING_SECRET 提供
 
 # Replication Configuration
 replication:
   enabled: false
+  file_version_directory: "" # 可选，active 本地盘上独立于 webdav.directory 的版本留存目录
   shared_secret: ""      # active / standby 之间 internal 调用使用的共享密钥
   allowed_clock_skew: 30s
   dispatch_interval: 2s

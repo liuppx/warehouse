@@ -272,6 +272,11 @@ func (h *ShareHandler) HandleAccess(w http.ResponseWriter, r *http.Request) {
 		h.writePublicShareError(w, r, err)
 		return
 	}
+	release, local := middleware.ServeStorageOwner(w, r, metadata.UserID)
+	if !local {
+		return
+	}
+	defer release()
 	if metadata.IsDir {
 		if hasFilename {
 			http.NotFound(w, r)
@@ -324,6 +329,18 @@ func (h *ShareHandler) HandleDirectoryAccess(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	token, action := parts[0], parts[1]
+	if middleware.HasStorageOwnerRouting(r.Context()) {
+		item, err := h.shareService.ResolveMetadata(r.Context(), token)
+		if err != nil {
+			h.writePublicShareError(w, r, err)
+			return
+		}
+		release, local := middleware.ServeStorageOwner(w, r, item.UserID)
+		if !local {
+			return
+		}
+		defer release()
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	switch action {
 	case "entries":

@@ -106,8 +106,14 @@ func (l *Loader) overrideFromEnv(config *Config) {
 	if v := os.Getenv("WEBDAV_NODE_ADVERTISE_URL"); v != "" {
 		config.Node.AdvertiseURL = v
 	}
+	if v := os.Getenv("WEBDAV_NODE_FORWARDING_SECRET"); v != "" {
+		config.Node.ForwardingSecret = v
+	}
 	if v := os.Getenv("WEBDAV_REPLICATION_ENABLED"); v != "" {
 		config.Replication.Enabled = parseEnvBool(v)
+	}
+	if v, ok := os.LookupEnv("WEBDAV_REPLICATION_FILE_VERSION_DIRECTORY"); ok {
+		config.Replication.FileVersionDirectory = v
 	}
 	if v := os.Getenv("WEBDAV_REPLICATION_SHARED_SECRET"); v != "" {
 		config.Replication.SharedSecret = v
@@ -389,10 +395,10 @@ func (l *Loader) validateNode(config *Config) error {
 	switch role {
 	case "", "active":
 		config.Node.Role = "active"
-	case "standby":
-		config.Node.Role = "standby"
+	case "standby", "cluster":
+		config.Node.Role = role
 	default:
-		return fmt.Errorf("unsupported role %q: only active/standby supported", config.Node.Role)
+		return fmt.Errorf("unsupported role %q", config.Node.Role)
 	}
 
 	config.Node.ID = strings.TrimSpace(config.Node.ID)
@@ -406,12 +412,34 @@ func (l *Loader) validateNode(config *Config) error {
 			return errors.New("node.advertise_url must include scheme and host")
 		}
 	}
+	if role == "cluster" {
+		config.Node.ForwardingSecret = strings.TrimSpace(config.Node.ForwardingSecret)
+		if config.Node.ID == "" || len(config.Node.ForwardingSecret) < 32 {
+			return errors.New("cluster role requires node.id and a forwarding secret of at least 32 characters")
+		}
+		if err := ValidateClusterNodeURL(config.Node.AdvertiseURL); err != nil {
+			return err
+		}
+		if config.Replication.Enabled || config.S3.Enabled {
+			return errors.New("cluster pilot requires replication.enabled and s3.enabled to be false")
+		}
+	}
+	return nil
+}
+
+func ValidateClusterNodeURL(addr string) error {
+	u, err := url.Parse(addr)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("cluster node advertise URL must be a direct HTTP(S) origin")
+	}
 	return nil
 }
 
 func (l *Loader) validateReplication(config *Config) error {
 	replication := &config.Replication
 	replication.SharedSecret = strings.TrimSpace(replication.SharedSecret)
+	replication.FileVersionDirectory = strings.TrimSpace(replication.FileVersionDirectory)
 
 	if !replication.Enabled {
 		return nil

@@ -1,0 +1,60 @@
+package http
+
+import (
+	"net/http"
+
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
+)
+
+func (r *Router) setupClusterStorage(mux *http.ServeMux) {
+	webdavPrefix := r.normalizePrefix(r.config.WebDAV.Prefix)
+	mux.Handle(webdavPrefix, r.createAuthenticatedHandler(withCurrentStorageOwner(r.webdavHandler.Handle)))
+	mux.Handle(webdavPrefix+"share/", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleDAV)))
+	for path, next := range map[string]http.HandlerFunc{
+		"/api/v1/public/assets/spaces":            r.assetsHandler.GetSpaces,
+		"/api/v1/public/assets/object":            r.assetObjectHandler.HandleObject,
+		"/api/v1/public/assets/object/content":    r.assetObjectHandler.HandleObjectContent,
+		"/api/v1/public/assets/objects":           r.assetObjectHandler.HandleObjects,
+		"/api/v1/public/share/create":             r.shareHandler.HandleCreate,
+		"/api/v1/public/webdav/recycle/list":      r.recycleHandler.HandleList,
+		"/api/v1/public/webdav/recycle/recover":   r.recycleHandler.HandleRecover,
+		"/api/v1/public/webdav/recycle/permanent": r.recycleHandler.HandleRemove,
+		"/api/v1/public/webdav/recycle/clear":     r.recycleHandler.HandleClear,
+	} {
+		mux.Handle(path, r.createAuthenticatedHandler(withCurrentStorageOwner(next)))
+	}
+	for path, next := range map[string]http.HandlerFunc{
+		"/api/v1/public/share/user/entries":      r.shareUserHandler.HandleEntries,
+		"/api/v1/public/share/user/download":     r.shareUserHandler.HandleDownload,
+		"/api/v1/public/share/user/upload":       r.shareUserHandler.HandleUpload,
+		"/api/v1/public/share/resource/entries":  r.shareUserHandler.HandleResourceEntries,
+		"/api/v1/public/share/resource/download": r.shareUserHandler.HandleResourceDownload,
+	} {
+		mux.Handle(path, r.createAuthenticatedHandler(next))
+	}
+	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/public/share/list", "/api/v1/public/share/revoke", "/api/v1/"} {
+		mux.HandleFunc(path, http.NotFound)
+	}
+	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)
+	mux.HandleFunc("/api/v1/public/share/", r.shareHandler.HandleAccess)
+}
+
+func withCurrentStorageOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			next(w, r)
+			return
+		}
+		u, ok := middleware.GetUserFromContext(r.Context())
+		if !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		release, local := middleware.ServeStorageOwner(w, r, u.ID)
+		if !local {
+			return
+		}
+		defer release()
+		next(w, r)
+	}
+}

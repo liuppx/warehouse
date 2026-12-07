@@ -55,6 +55,8 @@ func (h *InternalReplicationHandler) HandleReconcileApplyBatch(w http.ResponseWr
 		h.writeError(w, http.StatusBadRequest, "missing "+middleware.InternalNodeIDHeader)
 		return
 	}
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
 	assignment, err := h.requireAssignedSource(r.Context(), sourceNodeID)
 	if err != nil {
 		h.writeStandbyAuthorizationError(w, err)

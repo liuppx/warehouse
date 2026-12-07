@@ -484,4 +484,19 @@ func TestReplicationAssignmentAllocatorSyncOnceReleasesWhenNoHealthyStandby(t *t
 	if len(assignments.releaseKeepStandbyIDs) != 0 {
 		t.Fatalf("expected empty keep set, got %#v", assignments.releaseKeepStandbyIDs)
 	}
+
+	cfg.Replication.FileVersionDirectory = t.TempDir()
+	if err := allocator.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce with retained versions: %v", err)
+	}
+	if len(assignments.upserted) != 0 || len(assignments.releaseKeepStandbyIDs) != 1 || assignments.releaseKeepStandbyIDs[0] != "standby-a" {
+		t.Fatalf("expected offline stream retained without renewing its lease: upserted=%#v, kept=%v", assignments.upserted, assignments.releaseKeepStandbyIDs)
+	}
+	assignments.effectiveAssignments[0].State = cluster.AssignmentStateDraining
+	if err := allocator.SyncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(assignments.releaseKeepStandbyIDs) != 0 {
+		t.Fatalf("expected offline draining assignment to be released, kept=%v", assignments.releaseKeepStandbyIDs)
+	}
 }

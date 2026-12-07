@@ -48,6 +48,7 @@ type OutboxEvent struct {
 	IsDir                bool
 	ContentSHA256        *string
 	FileSize             *int64
+	FileVersionID        *string
 	Status               string
 	AttemptCount         int
 	NextRetryAt          time.Time

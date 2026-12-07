@@ -33,6 +33,7 @@ type fakeReplicationOutboxReader struct {
 	expectedTarget     string
 	expectedGeneration *int64
 	summary            *replication.OutboxStatus
+	nextOutboxID       int64
 }
 
 func (r fakeReplicationOutboxReader) GetStatusSummary(_ context.Context, sourceNodeID, targetNodeID string, assignmentGeneration *int64) (*replication.OutboxStatus, error) {
@@ -45,6 +46,17 @@ func (r fakeReplicationOutboxReader) GetStatusSummary(_ context.Context, sourceN
 		}
 	}
 	return r.summary, nil
+}
+
+func (r fakeReplicationOutboxReader) GetNextOutboxID(_ context.Context, sourceNodeID, targetNodeID string, generation, afterID int64) (int64, error) {
+	if sourceNodeID != r.expectedSource || targetNodeID != r.expectedTarget ||
+		r.expectedGeneration == nil || generation != *r.expectedGeneration {
+		return 0, fmt.Errorf("unexpected outbox stream %s -> %s generation %d", sourceNodeID, targetNodeID, generation)
+	}
+	if r.nextOutboxID <= afterID {
+		return 0, replication.ErrOutboxEventNotFound
+	}
+	return r.nextOutboxID, nil
 }
 
 type fakeReplicationOffsetReader struct {
@@ -1297,6 +1309,7 @@ func TestRunStartupReconcileFansOutToAllTargets(t *testing.T) {
 	cfg.Node.ID = "node-a"
 	cfg.Node.Role = "active"
 	cfg.Replication.Enabled = true
+	cfg.Replication.FileVersionDirectory = t.TempDir()
 
 	reconcileStore := &fakeReconcileStore{}
 	assignments := &fakeHandlerAssignmentRepository{
@@ -1351,6 +1364,7 @@ func TestRunStartupReconcileResumesRunningJob(t *testing.T) {
 	cfg.Node.ID = "node-a"
 	cfg.Node.Role = "active"
 	cfg.Replication.Enabled = true
+	cfg.Replication.FileVersionDirectory = t.TempDir()
 	cfg.Replication.SharedSecret = "shared-secret"
 	cfg.Replication.RequestTimeout = 5 * time.Second
 
@@ -1606,11 +1620,12 @@ func TestRunPeriodicReconcileOnceHonorsReconcileMaxConcurrency(t *testing.T) {
 	}
 }
 
-func TestRunPeriodicReconcileOnceSkipsReplicatingTargetWithCurrentBaseline(t *testing.T) {
+func TestAutomaticReconcileSkipsReplicatingTargetWithCurrentBaseline(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Node.ID = "node-a"
 	cfg.Node.Role = "active"
 	cfg.Replication.Enabled = true
+	cfg.Replication.FileVersionDirectory = t.TempDir()
 
 	generation := int64(6)
 	now := time.Now()
@@ -1644,6 +1659,9 @@ func TestRunPeriodicReconcileOnceSkipsReplicatingTargetWithCurrentBaseline(t *te
 		reconcileStore,
 		fakeReconcileScanner{},
 		fakeHandlerPeerResolver{
+			targets: []*service.ResolvedReplicationPeer{
+				{NodeID: "node-b", AssignmentGeneration: &generation},
+			},
 			dispatchTargets: []*service.ResolvedReplicationPeer{
 				{
 					NodeID:               "node-b",
@@ -1656,7 +1674,13 @@ func TestRunPeriodicReconcileOnceSkipsReplicatingTargetWithCurrentBaseline(t *te
 		assignments,
 	)
 
-	if err := handler.runPeriodicReconcileOnce(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	handler.RunStartupReconcile(ctx)
+	if len(reconcileStore.jobs) != 0 {
+		t.Fatalf("expected startup to preserve the baseline, got %#v", reconcileStore.jobs)
+	}
+	if err := handler.runPeriodicReconcileOnce(ctx); err != nil {
 		t.Fatalf("runPeriodicReconcileOnce: %v", err)
 	}
 	if len(reconcileStore.jobs) != 0 {

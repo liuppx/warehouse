@@ -20,8 +20,9 @@ import (
 	"go.uber.org/zap"
 )
 
-type replicationOutboxStatusReader interface {
+type replicationOutboxReader interface {
 	GetStatusSummary(rctx context.Context, sourceNodeID, targetNodeID string, assignmentGeneration *int64) (*replication.OutboxStatus, error)
+	GetNextOutboxID(ctx context.Context, sourceNodeID, targetNodeID string, generation, afterID int64) (int64, error)
 }
 
 type replicationOffsetStore interface {
@@ -52,7 +53,7 @@ const (
 type InternalReplicationHandler struct {
 	logger                *zap.Logger
 	config                *config.Config
-	outbox                replicationOutboxStatusReader
+	outbox                replicationOutboxReader
 	offsets               replicationOffsetStore
 	reconcileStore        replicationReconcileStore
 	reconcileScanner      replicationReconcileScanner
@@ -62,13 +63,14 @@ type InternalReplicationHandler struct {
 	reconcileExecutionSem chan struct{}
 	reconcileBandwidthMu  sync.Mutex
 	reconcileBandwidthAt  time.Time
+	applyMu               sync.Mutex
 }
 
 // NewInternalReplicationHandler creates a new internal replication handler.
 func NewInternalReplicationHandler(
 	cfg *config.Config,
 	logger *zap.Logger,
-	outbox replicationOutboxStatusReader,
+	outbox replicationOutboxReader,
 	offsets replicationOffsetStore,
 	reconcileStore replicationReconcileStore,
 	reconcileScanner replicationReconcileScanner,
@@ -336,7 +338,7 @@ func (h *InternalReplicationHandler) HandleReconcileStart(w http.ResponseWriter,
 	h.writeJSON(w, http.StatusOK, resp)
 }
 
-// RunStartupReconcile tries to trigger one full historical reconcile after startup.
+// RunStartupReconcile establishes or resumes historical baselines after startup.
 func (h *InternalReplicationHandler) RunStartupReconcile(ctx context.Context) {
 	if !strings.EqualFold(strings.TrimSpace(h.config.Node.Role), "active") {
 		return
@@ -392,7 +394,21 @@ func (h *InternalReplicationHandler) RunStartupReconcile(ctx context.Context) {
 			}
 			attemptedTargets++
 
-			resp, err := h.startReconcile(ctx, resolvedTargetNodeID)
+			var resp *internalReconcileStartResponse
+			var err error
+			shouldRun := true
+			if h.config.Replication.FileVersionDirectory != "" {
+				// A current baseline can replay retained events, including moves and deletes.
+				// A new scan would skip those events by advancing the bootstrap offset.
+				shouldRun, _, err = h.shouldRunAutomaticReconcileForPeer(ctx, peer)
+			}
+			if err == nil && !shouldRun {
+				completedTargets[resolvedTargetNodeID] = struct{}{}
+				continue
+			}
+			if err == nil {
+				resp, err = h.startReconcile(ctx, resolvedTargetNodeID)
+			}
 			if err == nil {
 				completedTargets[resolvedTargetNodeID] = struct{}{}
 				h.logger.Info("startup reconcile finished",

@@ -11,7 +11,7 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | 接入 Warehouse 接口或文件协议 | [OpenAPI](openapi/README.md) → [WebDAV 请求链路](protocols/WebDAV请求链路.md)或 [S3 协议](protocols/S3协议.md) |
 | 让 Knowledge、Skill 或模型客户端访问资产 | [Knowledge 数据接入](integrations/Knowledge数据接入.md)或[大模型接入规范](integrations/大模型接入规范.md) → [资产 Tool 契约](integrations/资产Tool契约.md) → [Tool 凭证与授权](identity/Tool凭证与授权方案.md) |
 | 安装、配置、升级或排查故障 | [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
-| 评审下一阶段集群和平台能力 | [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [平台能力演进](architecture/演进/平台能力演进.md) |
+| 部署集群路由试点或评审下一阶段能力 | [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群路由试点部署](operations/部署手册.md#本地盘集群路由试点) → [平台能力演进](architecture/演进/平台能力演进.md) |
 
 ## 目录与权威来源
 
@@ -33,7 +33,8 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | --- | --- |
 | 当前实现 | 仓库已有的行为。涉及正式部署时，按对应版本的配置和验证结果判断。 |
 | 已确认待实施 | 已经评审确认的方案，等待开发或上线。 |
-| 待评审 | 正在讨论的方案。多节点同时接流量、双 Nginx 入口和 Rust 复制工作进程采用此状态。 |
+| 实施中 | 已开始落地的方案。各文档标明已实现的能力及后续工作。 |
+| 待评审 | 正在讨论的方案。 |
 | 实验性 | 可在标明的环境验证，需要按文档确认适用范围。 |
 | 历史或已废弃 | 用于追溯决策及兼容行为。现行做法以文档给出的入口为准。 |
 

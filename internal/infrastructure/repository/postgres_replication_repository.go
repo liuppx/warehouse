@@ -20,6 +20,8 @@ type ReplicationOutboxRepository interface {
 	MarkDispatched(ctx context.Context, id int64, dispatchedAt time.Time) error
 	MarkFailed(ctx context.Context, id int64, lastError string, nextRetryAt time.Time) error
 	GetStatusSummary(ctx context.Context, sourceNodeID, targetNodeID string, assignmentGeneration *int64) (*replication.OutboxStatus, error)
+	GetNextOutboxID(ctx context.Context, sourceNodeID, targetNodeID string, generation, afterID int64) (int64, error)
+	ListRetainedFileVersions(ctx context.Context, sourceNodeID string) (map[string]struct{}, error)
 }
 
 // ReplicationOffsetRepository stores apply progress for a source->target pair.
@@ -241,9 +243,9 @@ func (r *PostgresReplicationOutboxRepository) AppendBatch(ctx context.Context, e
 	query := `
 		INSERT INTO replication_outbox (
 			source_node_id, target_node_id, op, path, from_path, to_path,
-			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error
+			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error, file_version_id
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, status, attempt_count, next_retry_at, created_at, dispatched_at
 	`
 
@@ -275,6 +277,7 @@ func (r *PostgresReplicationOutboxRepository) AppendBatch(ctx context.Context, e
 			status,
 			event.NextRetryAt,
 			event.LastError,
+			event.FileVersionID,
 		).Scan(
 			&event.ID,
 			&event.Status,
@@ -312,16 +315,18 @@ func (r *PostgresReplicationOutboxRepository) ListPending(
 		limit = defaultReplicationPendingLimit
 	}
 
+	// Limit the ordered pending rows first, then stop at the first retry in backoff.
 	query := `
 		SELECT id, source_node_id, target_node_id, op, path, from_path, to_path,
 		       is_dir, content_sha256, file_size, assignment_generation, status, attempt_count,
-		       next_retry_at, last_error, created_at, dispatched_at
+		       next_retry_at, last_error, created_at, dispatched_at, file_version_id, next_retry_at <= NOW()
 		FROM replication_outbox
 		WHERE source_node_id = $1
 		  AND target_node_id = $2
 		  AND assignment_generation = $3
 		  AND status IN ($4, $5)
-		  AND next_retry_at <= NOW()
+		ORDER BY id ASC
+		LIMIT $6
 	`
 	args := []any{
 		sourceNodeID,
@@ -329,9 +334,8 @@ func (r *PostgresReplicationOutboxRepository) ListPending(
 		*assignmentGeneration,
 		replication.StatusPending,
 		replication.StatusFailed,
+		limit,
 	}
-	args = append(args, limit)
-	query += fmt.Sprintf("\nORDER BY id ASC\nLIMIT $%d", len(args))
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -341,9 +345,12 @@ func (r *PostgresReplicationOutboxRepository) ListPending(
 
 	var events []*replication.OutboxEvent
 	for rows.Next() {
-		event, err := scanOutboxEvent(rows)
+		event, ready, err := scanOutboxEvent(rows)
 		if err != nil {
 			return nil, err
+		}
+		if !ready {
+			break
 		}
 		events = append(events, event)
 	}
@@ -352,6 +359,57 @@ func (r *PostgresReplicationOutboxRepository) ListPending(
 	}
 
 	return events, nil
+}
+
+// GetNextOutboxID resolves a gap in the global BIGSERIAL for one replica.
+func (r *PostgresReplicationOutboxRepository) GetNextOutboxID(ctx context.Context, sourceNodeID, targetNodeID string, generation, afterID int64) (int64, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// INSERT takes a row-exclusive table lock before allocating its ID. Wait for
+	// outstanding inserts, then read a fresh snapshot so a lower, uncommitted
+	// ID cannot masquerade as a gap. Only nonconsecutive deliveries pay this cost.
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE replication_outbox IN SHARE MODE`); err != nil {
+		return 0, fmt.Errorf("wait for replication outbox writers: %w", err)
+	}
+	var id int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM replication_outbox
+		WHERE source_node_id = $1 AND target_node_id = $2 AND assignment_generation = $3 AND id > $4
+		ORDER BY id
+		LIMIT 1
+	`, sourceNodeID, targetNodeID, generation, afterID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, replication.ErrOutboxEventNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("find next replication outbox event: %w", err)
+	}
+	return id, tx.Commit()
+}
+
+// ListRetainedFileVersions returns snapshots still needed by at least one target.
+func (r *PostgresReplicationOutboxRepository) ListRetainedFileVersions(ctx context.Context, sourceNodeID string) (map[string]struct{}, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT file_version_id
+		FROM replication_outbox
+		WHERE source_node_id = $1 AND file_version_id IS NOT NULL AND status <> 'dispatched'
+	`, sourceNodeID)
+	if err != nil {
+		return nil, fmt.Errorf("list retained replication file versions: %w", err)
+	}
+	defer rows.Close()
+	retained := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan retained replication file version: %w", err)
+		}
+		retained[id] = struct{}{}
+	}
+	return retained, rows.Err()
 }
 
 // MarkDispatched records that an event was delivered successfully.
@@ -855,7 +913,7 @@ func (r *PostgresReplicationReconcileRepository) CountPendingItems(ctx context.C
 
 func scanOutboxEvent(scanner interface {
 	Scan(dest ...interface{}) error
-}) (*replication.OutboxEvent, error) {
+}) (*replication.OutboxEvent, bool, error) {
 	event := &replication.OutboxEvent{}
 	var path sql.NullString
 	var fromPath sql.NullString
@@ -865,6 +923,8 @@ func scanOutboxEvent(scanner interface {
 	var assignmentGeneration sql.NullInt64
 	var lastError sql.NullString
 	var dispatchedAt sql.NullTime
+	var fileVersionID sql.NullString
+	var ready bool
 
 	if err := scanner.Scan(
 		&event.ID,
@@ -884,8 +944,10 @@ func scanOutboxEvent(scanner interface {
 		&lastError,
 		&event.CreatedAt,
 		&dispatchedAt,
+		&fileVersionID,
+		&ready,
 	); err != nil {
-		return nil, fmt.Errorf("failed to scan replication outbox event: %w", err)
+		return nil, false, fmt.Errorf("failed to scan replication outbox event: %w", err)
 	}
 
 	event.Path = nullableString(path)
@@ -893,13 +955,14 @@ func scanOutboxEvent(scanner interface {
 	event.ToPath = nullableString(toPath)
 	event.ContentSHA256 = nullableString(contentSHA256)
 	event.FileSize = nullableInt64(fileSize)
+	event.FileVersionID = nullableString(fileVersionID)
 	event.AssignmentGeneration = nullableInt64(assignmentGeneration)
 	event.LastError = nullableString(lastError)
 	if dispatchedAt.Valid {
 		event.DispatchedAt = &dispatchedAt.Time
 	}
 
-	return event, nil
+	return event, ready, nil
 }
 
 func nullableString(value sql.NullString) *string {
