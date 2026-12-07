@@ -109,6 +109,9 @@ func (l *Loader) overrideFromEnv(config *Config) {
 	if v := os.Getenv("WEBDAV_NODE_FORWARDING_SECRET"); v != "" {
 		config.Node.ForwardingSecret = v
 	}
+	if v, ok := os.LookupEnv("WEBDAV_NODE_REPLICA_DIRECTORY"); ok {
+		config.Node.ReplicaDirectory = v
+	}
 	if v := os.Getenv("WEBDAV_REPLICATION_ENABLED"); v != "" {
 		config.Replication.Enabled = parseEnvBool(v)
 	}
@@ -403,6 +406,18 @@ func (l *Loader) validateNode(config *Config) error {
 
 	config.Node.ID = strings.TrimSpace(config.Node.ID)
 	config.Node.AdvertiseURL = strings.TrimSpace(config.Node.AdvertiseURL)
+	config.Node.ReplicaDirectory = strings.TrimSpace(config.Node.ReplicaDirectory)
+	if config.Node.ReplicaDirectory != "" {
+		if role != "cluster" || config.Node.ReplicaInterval < 0 || config.Node.ReplicaTimeout < 0 {
+			return errors.New("node.replica_directory requires cluster role and positive sync durations")
+		}
+		if config.Node.ReplicaInterval == 0 {
+			config.Node.ReplicaInterval = 10 * time.Second
+		}
+		if config.Node.ReplicaTimeout == 0 {
+			config.Node.ReplicaTimeout = 15 * time.Minute
+		}
+	}
 	if config.Node.AdvertiseURL != "" {
 		parsed, err := url.Parse(config.Node.AdvertiseURL)
 		if err != nil {

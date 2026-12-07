@@ -418,6 +418,14 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			frozen BOOLEAN NOT NULL DEFAULT FALSE
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_storage_owner_directory ON cluster_storage_owners(LOWER(directory))`,
+		`ALTER TABLE cluster_storage_owners ADD COLUMN IF NOT EXISTS replica_node_id TEXT
+			REFERENCES cluster_nodes(node_id) CHECK (replica_node_id <> node_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_cluster_storage_owners_replica ON cluster_storage_owners(replica_node_id)
+			WHERE replica_node_id IS NOT NULL`,
+		`CREATE TABLE IF NOT EXISTS cluster_storage_revisions (
+			owner_user_id VARCHAR(50) PRIMARY KEY REFERENCES cluster_storage_owners(owner_user_id) ON DELETE CASCADE,
+			revision TEXT NOT NULL
+		)`,
 
 		// 站内消息盒子：用户和管理员提醒
 		`CREATE TABLE IF NOT EXISTS notifications (

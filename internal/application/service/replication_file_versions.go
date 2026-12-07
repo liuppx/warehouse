@@ -31,6 +31,14 @@ func OpenReplicationFileVersions(root, webdavRoot, sourceNodeID string) (*Replic
 	if root == "" {
 		return nil, nil
 	}
+	directory, err := openReplicationDirectory(root, webdavRoot, sourceNodeID)
+	if err != nil {
+		return nil, fmt.Errorf("open replication file versions: %w", err)
+	}
+	return &ReplicationFileVersions{directory: directory}, nil
+}
+
+func openReplicationDirectory(root, webdavRoot, nodeID string) (*os.File, error) {
 	assetRoot, err := filepath.EvalSymlinks(webdavRoot)
 	if err != nil {
 		return nil, fmt.Errorf("resolve WebDAV directory: %w", err)
@@ -44,44 +52,44 @@ func OpenReplicationFileVersions(root, webdavRoot, sourceNodeID string) (*Replic
 		return nil, err
 	}
 	if pathsOverlap(root, assetRoot) {
-		return nil, fmt.Errorf("replication file version directory must be separate from the WebDAV directory")
+		return nil, fmt.Errorf("replication directory must be separate from the WebDAV directory")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return nil, fmt.Errorf("create replication file version directory: %w", err)
+		return nil, fmt.Errorf("create replication directory: %w", err)
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return nil, fmt.Errorf("resolve replication file version directory: %w", err)
+		return nil, fmt.Errorf("resolve replication directory: %w", err)
 	}
 	if pathsOverlap(root, assetRoot) {
-		return nil, fmt.Errorf("replication file version directory must be separate from the WebDAV directory")
+		return nil, fmt.Errorf("replication directory must be separate from the WebDAV directory")
 	}
-	nodeHash := sha256.Sum256([]byte(sourceNodeID))
+	nodeHash := sha256.Sum256([]byte(nodeID))
 	localDirectory := filepath.Join(root, hex.EncodeToString(nodeHash[:]))
 	if err := os.Mkdir(localDirectory, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("create node file version directory: %w", err)
+		return nil, fmt.Errorf("create node replication directory: %w", err)
 	}
 	info, err := os.Lstat(localDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("inspect node file version directory: %w", err)
+		return nil, fmt.Errorf("inspect node replication directory: %w", err)
 	}
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("node file version directory must be a private directory: %s", localDirectory)
+		return nil, fmt.Errorf("node replication directory must be private: %s", localDirectory)
 	}
 	directory, err := os.Open(localDirectory)
 	if err != nil {
-		return nil, fmt.Errorf("open node file version directory: %w", err)
+		return nil, fmt.Errorf("open node replication directory: %w", err)
 	}
 	if err := lockVersionDirectory(directory); err != nil {
 		_ = directory.Close()
-		return nil, fmt.Errorf("lock node file version directory: %w", err)
+		return nil, fmt.Errorf("lock node replication directory: %w", err)
 	}
 	// Persist the node directory itself before placing referenced files in it.
 	if err := atomicfile.SyncParent(root); err != nil {
 		_ = directory.Close()
-		return nil, fmt.Errorf("sync replication file version directory: %w", err)
+		return nil, fmt.Errorf("sync replication directory: %w", err)
 	}
-	return &ReplicationFileVersions{directory: directory}, nil
+	return directory, nil
 }
 
 func (v *ReplicationFileVersions) Close() error {

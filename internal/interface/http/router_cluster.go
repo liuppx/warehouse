@@ -3,10 +3,14 @@ package http
 import (
 	"net/http"
 
+	"github.com/yeying-community/warehouse/internal/application/service"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 )
 
 func (r *Router) setupClusterStorage(mux *http.ServeMux) {
+	if r.storageReplica != nil {
+		mux.Handle(service.StorageReplicaPath, r.storageReplica)
+	}
 	webdavPrefix := r.normalizePrefix(r.config.WebDAV.Prefix)
 	mux.Handle(webdavPrefix, r.createAuthenticatedHandler(withCurrentStorageOwner(r.webdavHandler.Handle)))
 	mux.Handle(webdavPrefix+"share/", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleDAV)))

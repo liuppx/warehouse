@@ -38,10 +38,12 @@ type Router struct {
 	toolCredentialHandler      *handler.ToolCredentialHandler
 	logger                     *zap.Logger
 	storageOwners              *middleware.StorageOwnerRouter
+	storageReplica             http.Handler
 }
 
-func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter) {
+func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, replica http.Handler) {
 	r.storageOwners = owners
+	r.storageReplica = replica
 }
 
 // NewRouter 创建路由器

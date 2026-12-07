@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"fmt"
+	stdhttp "net/http"
 	"strings"
 
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
@@ -64,6 +65,7 @@ type Container struct {
 	PeerResolver                service.ReplicationPeerResolver
 	AssignmentAllocator         *service.ReplicationAssignmentAllocator
 	ReplicationWorker           *service.ReplicationWorker
+	StorageReplica              *service.StorageReplica
 	replicationFileVersions     *service.ReplicationFileVersions
 	ReconcileScanner            *service.ReconcileScanner
 	ReplicationCleaner          *service.ReplicationLifecycleCleaner
@@ -660,8 +662,16 @@ func (c *Container) initHTTP() error {
 			return fmt.Errorf("open storage owner database pool: %w", err)
 		}
 		c.storageOwnerDB = lockDB
-		owners := repository.NewPostgresStorageOwnerRepository(lockDB.DB)
-		c.Router.SetStorageOwnerRouter(middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger))
+		owners := repository.NewPostgresStorageOwnerRepository(c.DB.DB, lockDB.DB)
+		var replicaHandler stdhttp.Handler
+		if c.Config.Node.ReplicaDirectory != "" {
+			c.StorageReplica, err = service.OpenStorageReplica(c.Config, owners, c.ClusterNodeRepo, c.RecycleService, c.Logger)
+			if err != nil {
+				return fmt.Errorf("open storage replica directory: %w", err)
+			}
+			replicaHandler = c.StorageReplica.Handler()
+		}
+		c.Router.SetStorageOwnerRouter(middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger), replicaHandler)
 	}
 
 	// 服务器
@@ -682,6 +692,9 @@ func (c *Container) Close() error {
 	var versionCloseErr error
 	if c.replicationFileVersions != nil {
 		versionCloseErr = c.replicationFileVersions.Close()
+	}
+	if c.StorageReplica != nil {
+		versionCloseErr = c.StorageReplica.Close()
 	}
 
 	// 关闭数据库连接

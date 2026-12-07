@@ -122,6 +122,9 @@ func runServer(args []string) {
 	if c.ReplicationWorker != nil && c.ReplicationWorker.Enabled() {
 		startBackground(c.ReplicationWorker.Run)
 	}
+	if c.StorageReplica != nil {
+		startBackground(c.StorageReplica.Run)
+	}
 	if c.ReplicationCleaner != nil && c.ReplicationCleaner.Enabled() {
 		startBackground(c.ReplicationCleaner.Run)
 	}
