@@ -37,6 +37,13 @@ type Router struct {
 	uploadSessionHandler       *handler.UploadSessionHandler
 	toolCredentialHandler      *handler.ToolCredentialHandler
 	logger                     *zap.Logger
+	storageOwners              *middleware.StorageOwnerRouter
+	storageReplica             http.Handler
+}
+
+func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, replica http.Handler) {
+	r.storageOwners = owners
+	r.storageReplica = replica
 }
 
 // NewRouter 创建路由器
@@ -101,6 +108,10 @@ func (r *Router) Setup() http.Handler {
 	// 健康检查路由（无需认证）
 	mux.HandleFunc("/api/v1/public/health/heartbeat", r.healthHandler.Handle)
 	mux.HandleFunc("/api/v1/public/health/readiness", r.healthHandler.HandleReadiness)
+	if r.storageOwners != nil {
+		r.setupClusterStorage(mux)
+		return r.applyMiddlewares(r.storageOwners.Handle(mux))
+	}
 	if r.internalReplicationHandler != nil {
 		mux.Handle("/api/v1/internal/replication/fs/apply", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFSApply)))
 		mux.Handle("/api/v1/internal/replication/file", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFileApply)))

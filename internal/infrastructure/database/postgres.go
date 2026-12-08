@@ -410,6 +410,23 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			UNIQUE(active_node_id, standby_node_id)
 		)`,
 
+		`CREATE TABLE IF NOT EXISTS cluster_storage_owners (
+			owner_user_id VARCHAR(50) PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			node_id TEXT NOT NULL REFERENCES cluster_nodes(node_id),
+			directory TEXT NOT NULL CHECK (directory ~ '^[A-Za-z0-9][A-Za-z0-9_.-]*$'),
+			epoch BIGINT NOT NULL DEFAULT 1 CHECK (epoch > 0),
+			frozen BOOLEAN NOT NULL DEFAULT FALSE
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_storage_owner_directory ON cluster_storage_owners(LOWER(directory))`,
+		`ALTER TABLE cluster_storage_owners ADD COLUMN IF NOT EXISTS replica_node_id TEXT
+			REFERENCES cluster_nodes(node_id) CHECK (replica_node_id <> node_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_cluster_storage_owners_replica ON cluster_storage_owners(replica_node_id)
+			WHERE replica_node_id IS NOT NULL`,
+		`CREATE TABLE IF NOT EXISTS cluster_storage_revisions (
+			owner_user_id VARCHAR(50) PRIMARY KEY REFERENCES cluster_storage_owners(owner_user_id) ON DELETE CASCADE,
+			revision TEXT NOT NULL
+		)`,
+
 		// 站内消息盒子：用户和管理员提醒
 		`CREATE TABLE IF NOT EXISTS notifications (
 			id VARCHAR(50) PRIMARY KEY,
@@ -437,6 +454,7 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 
 		// 补充分享表字段（兼容已存在表）
 		`ALTER TABLE replication_outbox ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
+		`ALTER TABLE replication_outbox ADD COLUMN IF NOT EXISTS file_version_id TEXT NULL`,
 		`ALTER TABLE replication_offsets ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
 		`ALTER TABLE replication_reconcile_jobs ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
 		`ALTER TABLE cluster_nodes ALTER COLUMN created_at SET DEFAULT TIMEZONE('UTC', NOW())`,
@@ -557,6 +575,14 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			ON replication_outbox(source_node_id, target_node_id, status, next_retry_at, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_created
 			ON replication_outbox(source_node_id, target_node_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_ordered_pending
+			ON replication_outbox(source_node_id, target_node_id, assignment_generation, id)
+			WHERE status IN ('pending', 'failed')`,
+		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_ordered
+			ON replication_outbox(source_node_id, target_node_id, assignment_generation, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_live_file_versions
+			ON replication_outbox(source_node_id, file_version_id)
+			WHERE file_version_id IS NOT NULL AND status <> 'dispatched'`,
 		`CREATE INDEX IF NOT EXISTS idx_replication_reconcile_jobs_pair
 			ON replication_reconcile_jobs(source_node_id, target_node_id, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_replication_reconcile_items_job_state

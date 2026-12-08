@@ -13,7 +13,6 @@ import (
 
 	"github.com/yeying-community/warehouse/internal/domain/replication"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
-	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"go.uber.org/zap"
 )
 
@@ -34,20 +33,26 @@ func (noopMutationRecorder) MovePath(context.Context, string, string, bool) erro
 func (noopMutationRecorder) CopyPath(context.Context, string, string, bool) error { return nil }
 func (noopMutationRecorder) RemovePath(context.Context, string, bool) error       { return nil }
 
+type replicationOutboxAppender interface {
+	AppendBatch(context.Context, []*replication.OutboxEvent) error
+}
+
 // OutboxMutationRecorder records mutations into replication_outbox.
 type OutboxMutationRecorder struct {
-	outbox       repository.ReplicationOutboxRepository
+	outbox       replicationOutboxAppender
 	peerResolver ReplicationPeerResolver
 	logger       *zap.Logger
 	webdavRoot   string
 	sourceNodeID string
+	fileVersions *ReplicationFileVersions
 }
 
 // NewMutationRecorder creates an active-node outbox-backed mutation recorder.
 func NewMutationRecorder(
 	cfg *config.Config,
-	outbox repository.ReplicationOutboxRepository,
+	outbox replicationOutboxAppender,
 	peerResolver ReplicationPeerResolver,
+	fileVersions *ReplicationFileVersions,
 	logger *zap.Logger,
 ) MutationRecorder {
 	if cfg == nil || outbox == nil {
@@ -71,6 +76,7 @@ func NewMutationRecorder(
 		logger:       logger,
 		webdavRoot:   filepath.Clean(webdavRoot),
 		sourceNodeID: cfg.Node.ID,
+		fileVersions: fileVersions,
 	}
 }
 
@@ -113,13 +119,27 @@ func (r *OutboxMutationRecorder) UpsertFile(ctx context.Context, fullPath string
 		return nil
 	}
 
-	size, sha256Hex, err := fileDigest(fullPath)
-	if err != nil {
-		return err
-	}
 	targets, err := r.resolveTargets(ctx)
 	if err != nil {
 		return err
+	}
+	var size int64
+	var sha256Hex string
+	var versionID *string
+	if r.fileVersions == nil {
+		size, sha256Hex, err = fileDigest(fullPath)
+		if err != nil {
+			return err
+		}
+	} else {
+		// Cleanup must see either the committed rows or an unreferenced file.
+		r.fileVersions.mu.RLock()
+		defer r.fileVersions.mu.RUnlock()
+		version, err := r.fileVersions.capture(ctx, fullPath)
+		if err != nil {
+			return err
+		}
+		size, sha256Hex, versionID = version.size, version.sha256, &version.id
 	}
 
 	return r.appendBatch(ctx, newOutboxEventsForTargets(targets, func(target *ResolvedReplicationPeer) *replication.OutboxEvent {
@@ -131,6 +151,7 @@ func (r *OutboxMutationRecorder) UpsertFile(ctx context.Context, fullPath string
 			Path:                 stringPointer(normalized),
 			ContentSHA256:        stringPointer(sha256Hex),
 			FileSize:             int64Pointer(size),
+			FileVersionID:        versionID,
 		}
 	}))
 }

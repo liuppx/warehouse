@@ -51,6 +51,10 @@ func (r *fakeWorkerOutboxRepository) Append(context.Context, *replication.Outbox
 	return nil
 }
 
+func (r *fakeWorkerOutboxRepository) ListRetainedFileVersions(context.Context, string) (map[string]struct{}, error) {
+	return nil, nil
+}
+
 func (r *fakeWorkerOutboxRepository) AppendBatch(context.Context, []*replication.OutboxEvent) error {
 	return nil
 }
@@ -218,7 +222,7 @@ func TestReplicationWorkerDispatchOnce(t *testing.T) {
 			BaseURL:              server.URL,
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 
 	if err := worker.DispatchOnce(context.Background()); err != nil {
 		t.Fatalf("DispatchOnce: %v", err)
@@ -277,7 +281,7 @@ func TestReplicationWorkerMarksFailedAndStopsBatch(t *testing.T) {
 			BaseURL:              server.URL,
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	now := time.Date(2026, 3, 8, 13, 0, 0, 0, time.UTC)
 	worker.now = func() time.Time { return now }
 
@@ -364,7 +368,7 @@ func TestReplicationWorkerDispatchOnceContinuesAcrossTargets(t *testing.T) {
 				AssignmentGeneration: &generationB,
 			},
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 
 	if err := worker.DispatchOnce(context.Background()); err != nil {
 		t.Fatalf("expected dispatch loop to isolate peer failure, got %v", err)
@@ -433,7 +437,7 @@ func TestReplicationWorkerRejectsChangedFileSnapshot(t *testing.T) {
 			BaseURL:              "http://127.0.0.1:1",
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 
 	if err := worker.DispatchOnce(context.Background()); err != nil {
 		t.Fatalf("expected changed snapshot to be retried without bubbling error, got %v", err)
@@ -468,7 +472,7 @@ func TestReplicationWorkerRetryDelayCapsAtMax(t *testing.T) {
 			BaseURL:              "http://example.internal",
 			AssignmentGeneration: int64Pointer(1),
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	cases := []struct {
 		attempt int
 		want    time.Duration

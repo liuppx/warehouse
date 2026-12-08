@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -111,6 +112,48 @@ func TestInternalReplicationHandleFSApplyRejectsSequenceGap(t *testing.T) {
 	}
 	if got := int64(resp["expectedNextOutboxId"].(float64)); got != 2 {
 		t.Fatalf("unexpected expectedNextOutboxId: %v", resp["expectedNextOutboxId"])
+	}
+}
+
+func TestInternalReplicationHandleFSApplyUsesPairOrder(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Node.ID = "node-b"
+	cfg.Node.Role = "standby"
+	cfg.WebDAV.Directory = t.TempDir()
+	offsets := newMemoryReplicationOffsetStore()
+	generation := int64(3)
+	offsets.offsets["node-a->node-b"] = &replication.Offset{
+		AssignmentGeneration: &generation,
+		LastAppliedOutboxID:  11,
+	}
+	outbox := fakeReplicationOutboxReader{
+		expectedSource:     "node-a",
+		expectedTarget:     "node-b",
+		expectedGeneration: &generation,
+		nextOutboxID:       14,
+	}
+	handler := NewInternalReplicationHandler(cfg, zap.NewNop(), outbox, offsets, nil, nil, nil)
+	for _, tc := range []struct {
+		outboxID int64
+		status   int
+	}{
+		{15, http.StatusConflict}, // A later event for this pair cannot skip 14.
+		{14, http.StatusOK},       // Global IDs 12 and 13 need not belong to this pair.
+		{14, http.StatusOK},       // Acknowledgement retries are idempotent.
+	} {
+		body := fmt.Sprintf(`{"outboxId":%d,"op":"ensure_dir","path":"/alice/docs","isDir":true}`, tc.outboxID)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/replication/fs/apply", bytes.NewBufferString(body))
+		req.Header.Set(middleware.InternalNodeIDHeader, "node-a")
+		req.Header.Set(middleware.InternalAssignmentGenerationHeader, "3")
+		result := httptest.NewRecorder()
+		handler.HandleFSApply(result, req)
+		if result.Code != tc.status {
+			t.Fatalf("outbox %d: expected status %d, got %d: %s", tc.outboxID, tc.status, result.Code, result.Body)
+		}
+	}
+	offset, err := offsets.Get(context.Background(), "node-a", "node-b")
+	if err != nil || offset.LastAppliedOutboxID != 14 || offsets.upserts != 1 {
+		t.Fatalf("expected one update to offset 14, got %#v, writes = %d, error = %v", offset, offsets.upserts, err)
 	}
 }
 

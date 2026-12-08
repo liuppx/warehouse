@@ -99,6 +99,8 @@ func (h *InternalReplicationHandler) HandleFSApply(w http.ResponseWriter, r *htt
 		return
 	}
 
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
 	sourceNodeID := strings.TrimSpace(r.Header.Get(middleware.InternalNodeIDHeader))
 	assignment, err := h.requireAssignedSource(r.Context(), sourceNodeID)
 	if err != nil {
@@ -193,6 +195,8 @@ func (h *InternalReplicationHandler) HandleFileApply(w http.ResponseWriter, r *h
 		return
 	}
 
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
 	sourceNodeID := strings.TrimSpace(r.Header.Get(middleware.InternalNodeIDHeader))
 	assignment, err := h.requireAssignedSource(r.Context(), sourceNodeID)
 	if err != nil {
@@ -306,6 +310,12 @@ func (h *InternalReplicationHandler) beginApply(
 		return &applyState{lastAppliedOutboxID: lastApplied, alreadyApplied: true}, nil
 	}
 	expectedNext := lastApplied + 1
+	if outboxID != expectedNext && h.outbox != nil {
+		expectedNext, err = h.outbox.GetNextOutboxID(ctx, sourceNodeID, h.config.Node.ID, *requestGeneration, lastApplied)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if outboxID != expectedNext {
 		return nil, &replicationSequenceConflictError{
 			ExpectedNextOutboxID: expectedNext,
@@ -575,6 +585,10 @@ func (h *InternalReplicationHandler) webdavRoot() string {
 }
 
 func (h *InternalReplicationHandler) writeApplyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, replication.ErrOutboxEventNotFound) {
+		h.writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	var conflict *replicationSequenceConflictError
 	if errors.As(err, &conflict) {
 		h.writeJSON(w, http.StatusConflict, map[string]any{

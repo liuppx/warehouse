@@ -39,6 +39,16 @@ func (r *fakeReplicationOutboxRepository) AppendBatch(_ context.Context, events 
 	return nil
 }
 
+func (r *fakeReplicationOutboxRepository) ListRetainedFileVersions(_ context.Context, source string) (map[string]struct{}, error) {
+	retained := make(map[string]struct{})
+	for _, event := range r.events {
+		if event.SourceNodeID == source && event.FileVersionID != nil && event.Status != replication.StatusDispatched {
+			retained[*event.FileVersionID] = struct{}{}
+		}
+	}
+	return retained, nil
+}
+
 func (r *fakeReplicationOutboxRepository) ListPending(context.Context, string, string, *int64, int) ([]*replication.OutboxEvent, error) {
 	return nil, nil
 }
@@ -113,7 +123,7 @@ func TestMutationRecorderUpsertFile(t *testing.T) {
 			NodeID:               "node-b",
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	if err := recorder.UpsertFile(context.Background(), filePath); err != nil {
 		t.Fatalf("UpsertFile: %v", err)
 	}
@@ -167,7 +177,7 @@ func TestMutationRecorderUpsertFileFansOutToMultipleTargets(t *testing.T) {
 				AssignmentGeneration: &generationB,
 			},
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	if err := recorder.UpsertFile(context.Background(), filePath); err != nil {
 		t.Fatalf("UpsertFile: %v", err)
 	}
@@ -209,7 +219,7 @@ func TestMutationRecorderMoveCopyRemoveAndEnsureDir(t *testing.T) {
 			NodeID:               "node-b",
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	if err := recorder.EnsureDir(context.Background(), filepath.Join(root, "alice", "nested")); err != nil {
 		t.Fatalf("EnsureDir: %v", err)
 	}
@@ -267,7 +277,7 @@ func TestMutationRecorderSkipsEphemeralSyncArtifacts(t *testing.T) {
 			NodeID:               "node-b",
 			AssignmentGeneration: &generation,
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	if err := recorder.EnsureDir(context.Background(), lockDir); err != nil {
 		t.Fatalf("EnsureDir lockDir: %v", err)
 	}
@@ -313,7 +323,7 @@ func TestMutationRecorderRejectsPathOutsideRoot(t *testing.T) {
 			NodeID:               "node-b",
 			AssignmentGeneration: int64Pointer(11),
 		},
-	}, zap.NewNop())
+	}, nil, zap.NewNop())
 	if err := recorder.UpsertFile(context.Background(), outside); err == nil {
 		t.Fatalf("expected error for path outside root")
 	}

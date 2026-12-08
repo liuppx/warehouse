@@ -33,7 +33,12 @@ type ShareUserHandler struct {
 	userRepo             user.Repository
 	mutationRecorder     service.MutationRecorder
 	publicShareRepo      repository.ShareRepository
+	sharedQuota          *service.WebDAVService
 	logger               *zap.Logger
+}
+
+func (h *ShareUserHandler) SetSharedQuota(webdav *service.WebDAVService) {
+	h.sharedQuota = webdav
 }
 
 func (h *ShareUserHandler) SetSharedResourceAccess(access *service.SharedResourceAccessService) {
@@ -119,7 +124,7 @@ func NewShareUserHandler(
 	logger *zap.Logger,
 ) *ShareUserHandler {
 	if mutationRecorder == nil {
-		mutationRecorder = service.NewMutationRecorder(nil, nil, nil, nil)
+		mutationRecorder = service.NewMutationRecorder(nil, nil, nil, nil, nil)
 	}
 	return &ShareUserHandler{
 		shareUserService: shareUserService,
@@ -157,6 +162,12 @@ func (h *ShareUserHandler) HandleDAV(w http.ResponseWriter, r *http.Request) {
 		writeShareUserError(w, err)
 		return
 	}
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	perms := permissionsFromStored(item.Permissions)
 
 	_, baseFull, err := h.shareUserService.ResolveSharePath(owner, item, "")
@@ -364,9 +375,33 @@ func (h *ShareUserHandler) serveShareDAV(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *ShareUserHandler) serveMutatingShareDAV(w http.ResponseWriter, r *http.Request, ctx shareDAVContext) {
+	account := func() error { return nil }
+	if h.sharedQuota != nil {
+		if (r.Method == http.MethodPut || r.Method == http.MethodPost) && r.ContentLength < 0 {
+			http.Error(w, "Upload length is required", http.StatusLengthRequired)
+			return
+		}
+		var destination string
+		if r.Method == "MOVE" || r.Method == "COPY" {
+			var err error
+			destination, err = h.resolveDAVShareDestinationFullPath(r, ctx)
+			if err != nil {
+				http.Error(w, "Invalid destination", http.StatusBadRequest)
+				return
+			}
+		}
+		var ok bool
+		account, ok = h.prepareSharedQuota(w, r, ctx.owner, r.Method, ctx.targetFull, destination, r.ContentLength)
+		if !ok {
+			return
+		}
+	}
 	rec := newBufferedResponse()
 	h.serveShareDAV(rec, r, ctx.davPrefix, ctx.baseFull)
 	if rec.status >= 200 && rec.status < 300 {
+		if !h.accountSharedMutation(w, account) {
+			return
+		}
 		if err := h.recordShareDAVMutation(r, ctx); err != nil {
 			h.logger.Error("failed to record share dav mutation", zap.Error(err))
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -374,6 +409,32 @@ func (h *ShareUserHandler) serveMutatingShareDAV(w http.ResponseWriter, r *http.
 		}
 	}
 	rec.FlushTo(w)
+}
+
+func (h *ShareUserHandler) prepareSharedQuota(w http.ResponseWriter, r *http.Request, owner *user.User, method, target, destination string, size int64) (func() error, bool) {
+	if h.sharedQuota == nil {
+		return func() error { return nil }, true
+	}
+	account, err := h.sharedQuota.PrepareSharedQuota(r.Context(), owner, method, target, destination, size)
+	if errors.Is(err, user.ErrQuotaExceeded) {
+		http.Error(w, "Insufficient Storage", http.StatusInsufficientStorage)
+		return nil, false
+	}
+	if err != nil {
+		h.logger.Error("failed to check shared storage quota", zap.Error(err))
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return nil, false
+	}
+	return account, true
+}
+
+func (h *ShareUserHandler) accountSharedMutation(w http.ResponseWriter, account func() error) bool {
+	if err := account(); err != nil {
+		h.logger.Error("failed to update shared storage quota", zap.Error(err))
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return false
+	}
+	return true
 }
 
 func (h *ShareUserHandler) recordShareDAVMutation(r *http.Request, ctx shareDAVContext) error {
@@ -806,6 +867,12 @@ func (h *ShareUserHandler) HandleEntries(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	perms := permissionsFromStored(item.Permissions)
 	if !perms.Has("read") {
 		http.Error(w, "permission denied", http.StatusForbidden)
@@ -918,6 +985,12 @@ func (h *ShareUserHandler) HandleResourceEntries(w http.ResponseWriter, r *http.
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	cfg := h.shareUserService.Config()
 	if cfg == nil {
 		http.Error(w, "Server misconfigured", http.StatusInternalServerError)
@@ -998,6 +1071,12 @@ func (h *ShareUserHandler) HandleResourceDownload(w http.ResponseWriter, r *http
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	cfg := h.shareUserService.Config()
 	root := filepath.Clean(filepath.Join(cfg.WebDAV.Directory, owner.Directory, filepath.FromSlash(strings.TrimPrefix(resource.NormalizedPath, "/"))))
 	fullPath := filepath.Clean(filepath.Join(root, filepath.FromSlash(normalizeRelPath(r.URL.Query().Get("path")))))
@@ -1245,6 +1324,12 @@ func (h *ShareUserHandler) HandleDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	perms := permissionsFromStored(item.Permissions)
 	if !perms.Has("read") {
 		http.Error(w, "permission denied", http.StatusForbidden)
@@ -1322,6 +1407,12 @@ func (h *ShareUserHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
+
 	perms := permissionsFromStored(item.Permissions)
 	if !perms.Has("create") {
 		http.Error(w, "permission denied", http.StatusForbidden)
@@ -1345,7 +1436,7 @@ func (h *ShareUserHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Invalid upload body", http.StatusBadRequest)
 		return
 	}
-	file, _, err := r.FormFile("file")
+	file, header, err := r.FormFile("file")
 	if err != nil {
 		h.logger.Warn("shared upload multipart missing file field",
 			zap.String("share_id", shareID),
@@ -1358,6 +1449,10 @@ func (h *ShareUserHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer file.Close()
+	account, ok := h.prepareSharedQuota(w, r, owner, http.MethodPut, fullPath, "", header.Size)
+	if !ok {
+		return
+	}
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
 		http.Error(w, "Failed to create directory", http.StatusInternalServerError)
@@ -1366,6 +1461,9 @@ func (h *ShareUserHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 
 	if err := atomicfile.WriteAll(fullPath, file, 0o666); err != nil {
 		http.Error(w, "Failed to write file", http.StatusInternalServerError)
+		return
+	}
+	if !h.accountSharedMutation(w, account) {
 		return
 	}
 	if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(fullPath)); err != nil {

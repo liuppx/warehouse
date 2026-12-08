@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
@@ -40,7 +41,8 @@ type WebDAVService struct {
 	mutationRecorder MutationRecorder
 	assetSpace       *assetspace.Manager
 	logger           *zap.Logger
-	lockSystem       webdav.LockSystem
+	locksMu          sync.Mutex
+	locksByDirectory map[string]webdav.LockSystem
 	recycleDir       string // 回收站目录
 }
 
@@ -104,9 +106,22 @@ func NewWebDAVService(
 		mutationRecorder: mutationRecorder,
 		assetSpace:       assetspace.NewManager(cfg, logger),
 		logger:           logger,
-		lockSystem:       webdav.NewMemLS(),
+		locksByDirectory: make(map[string]webdav.LockSystem),
 		recycleDir:       recycleDir,
 	}
+}
+
+// WebDAV lock names are relative to the filesystem root of the handler.
+func (s *WebDAVService) directoryLocks(directory string) webdav.LockSystem {
+	root := filepath.Clean(directory)
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	locks := s.locksByDirectory[root]
+	if locks == nil {
+		locks = webdav.NewMemLS()
+		s.locksByDirectory[root] = locks
+	}
+	return locks
 }
 
 // ServeHTTP 处理 WebDAV 请求
@@ -189,6 +204,10 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 对于上传操作，检查配额
 	if isUploadMethod(r.Method) {
+		if s.config.Node.Role == "cluster" && (r.Method == http.MethodPut || r.Method == http.MethodPost) && r.ContentLength < 0 {
+			http.Error(w, "Upload length is required", http.StatusLengthRequired)
+			return
+		}
 		if err := s.checkQuota(r.Context(), u, r); err != nil {
 			s.logger.Warn("quota exceeded",
 				zap.String("username", u.Username),
@@ -205,7 +224,7 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handler := &webdav.Handler{
 		Prefix:     s.config.WebDAV.Prefix,
 		FileSystem: unicodeFS,
-		LockSystem: s.lockSystem,
+		LockSystem: s.directoryLocks(userDir),
 		Logger:     s.createLogger(u.Username),
 	}
 
@@ -570,6 +589,15 @@ func isMutatingMethod(method string) bool {
 
 // checkQuota 检查配额
 func (s *WebDAVService) checkQuota(ctx context.Context, u *user.User, r *http.Request) error {
+	if s.config.Node.Role == "cluster" {
+		// Authentication can finish while an earlier owner mutation is still running.
+		current, err := s.userRepo.FindByID(ctx, u.ID)
+		if err != nil {
+			return err
+		}
+		u = current
+	}
+
 	// 如果用户没有配额限制，跳过检查
 	if u.Quota <= 0 {
 		return nil
@@ -588,14 +616,65 @@ func (s *WebDAVService) checkQuota(ctx context.Context, u *user.User, r *http.Re
 	return nil
 }
 
+// PrepareSharedQuota checks the owner's current allowance and returns the accounting
+// step for a successful local operation. The cluster owner lock serializes these steps.
+func (s *WebDAVService) PrepareSharedQuota(ctx context.Context, owner *user.User, method, target, destination string, incomingSize int64) (func() error, error) {
+	var delta int64
+	var err error
+	switch method {
+	case http.MethodPut, http.MethodPost:
+		if incomingSize < 0 {
+			return nil, fmt.Errorf("shared upload length must be known")
+		}
+		var existing int64
+		existing, err = getExistingFileSize(target)
+		delta = incomingSize - existing
+	case "COPY":
+		delta, err = estimateCopyQuotaDelta(target, destination)
+	case "MOVE":
+		if target != destination {
+			delta, err = getExistingPathSize(destination)
+			delta = -delta
+		}
+	case http.MethodDelete:
+		delta, err = getExistingPathSize(target)
+		delta = -delta
+	}
+	if err != nil {
+		return nil, err
+	}
+	if delta > 0 {
+		current, err := s.userRepo.FindByID(ctx, owner.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.quotaService.CheckQuota(ctx, current, delta); err != nil {
+			return nil, err
+		}
+	}
+	return func() error {
+		if delta == 0 {
+			return nil
+		}
+		accountingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := s.userRepo.UpdateUsedSpaceDelta(accountingCtx, owner.Username, delta)
+		return err
+	}, nil
+}
+
 func (s *WebDAVService) estimateQuotaAdditionalSize(u *user.User, r *http.Request) (int64, error) {
 	switch r.Method {
 	case "MKCOL":
 		return 0, nil
 	case "PUT", "POST":
-		newSize, err := s.readRequestBodySize(r)
-		if err != nil {
-			return 0, err
+		newSize := r.ContentLength
+		if s.config.Node.Role != "cluster" {
+			var err error
+			newSize, err = s.readRequestBodySize(r)
+			if err != nil {
+				return 0, err
+			}
 		}
 
 		userDir := s.getUserDirectory(u)

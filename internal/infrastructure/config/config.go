@@ -50,14 +50,19 @@ type ServerConfig struct {
 
 // NodeConfig 节点配置
 type NodeConfig struct {
-	ID           string `yaml:"id"`
-	Role         string `yaml:"role"`
-	AdvertiseURL string `yaml:"advertise_url"`
+	ID               string        `yaml:"id"`
+	Role             string        `yaml:"role"`
+	AdvertiseURL     string        `yaml:"advertise_url"`
+	ForwardingSecret string        `yaml:"forwarding_secret"`
+	ReplicaDirectory string        `yaml:"replica_directory"`
+	ReplicaInterval  time.Duration `yaml:"replica_interval"`
+	ReplicaTimeout   time.Duration `yaml:"replica_timeout"`
 }
 
 // ReplicationConfig active / standby 复制配置
 type ReplicationConfig struct {
 	Enabled                    bool          `yaml:"enabled"`
+	FileVersionDirectory       string        `yaml:"file_version_directory"`
 	SharedSecret               string        `yaml:"shared_secret"`
 	AllowedClockSkew           time.Duration `yaml:"allowed_clock_skew"`
 	DispatchInterval           time.Duration `yaml:"dispatch_interval"`

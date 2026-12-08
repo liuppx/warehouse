@@ -102,19 +102,11 @@ func (a *ReplicationAssignmentAllocator) SyncOnce(ctx context.Context) error {
 		return nil
 	}
 
-	targets, err := a.selectTargetStandbys(ctx)
+	targets, keepStandbyIDs, err := a.selectTargetStandbys(ctx)
 	if err != nil {
 		return err
 	}
 	activeNodeID := strings.TrimSpace(a.config.Node.ID)
-	if len(targets) == 0 {
-		if err := a.assignments.ReleaseByActiveExcept(ctx, activeNodeID, nil); err != nil {
-			return fmt.Errorf("release assignments without target: %w", err)
-		}
-		return nil
-	}
-
-	keepStandbyIDs := make([]string, 0, len(targets))
 	for _, target := range targets {
 		if target == nil {
 			continue
@@ -169,15 +161,16 @@ func (a *ReplicationAssignmentAllocator) SyncOnce(ctx context.Context) error {
 	return nil
 }
 
-func (a *ReplicationAssignmentAllocator) selectTargetStandbys(ctx context.Context) ([]*cluster.Node, error) {
+func (a *ReplicationAssignmentAllocator) selectTargetStandbys(ctx context.Context) (targets []*cluster.Node, offlineStandbyIDs []string, err error) {
 	nodes, err := a.nodes.ListByRole(ctx, "standby")
 	if err != nil {
-		return nil, fmt.Errorf("list standby nodes: %w", err)
+		return nil, nil, fmt.Errorf("list standby nodes: %w", err)
 	}
 
 	now := a.now().UTC()
 	healthyStandbys := make([]*cluster.Node, 0, len(nodes))
 	healthyByID := make(map[string]*cluster.Node, len(nodes))
+	offline := make(map[string]bool)
 	for _, node := range nodes {
 		if node == nil {
 			continue
@@ -187,18 +180,21 @@ func (a *ReplicationAssignmentAllocator) selectTargetStandbys(ctx context.Contex
 			continue
 		}
 		if !node.Healthy(now, a.maxStaleness) {
+			if a.config.Replication.FileVersionDirectory != "" {
+				offline[node.NodeID] = true
+			}
 			continue
 		}
 		healthyStandbys = append(healthyStandbys, node)
 		healthyByID[node.NodeID] = node
 	}
-	if len(healthyStandbys) == 0 {
-		return nil, nil
+	if len(healthyStandbys) == 0 && len(offline) == 0 {
+		return nil, nil, nil
 	}
 
 	currentAssignments, err := a.assignments.ListEffectiveByActive(ctx, strings.TrimSpace(a.config.Node.ID))
 	if err != nil {
-		return nil, fmt.Errorf("list effective assignments: %w", err)
+		return nil, nil, fmt.Errorf("list effective assignments: %w", err)
 	}
 	selected := make([]*cluster.Node, 0, len(healthyStandbys))
 	selectedByID := make(map[string]struct{}, len(healthyStandbys))
@@ -206,9 +202,13 @@ func (a *ReplicationAssignmentAllocator) selectTargetStandbys(ctx context.Contex
 		if assignment == nil {
 			continue
 		}
-		if standby := healthyByID[strings.TrimSpace(assignment.StandbyNodeID)]; standby != nil {
+		id := strings.TrimSpace(assignment.StandbyNodeID)
+		if standby := healthyByID[id]; standby != nil {
 			selected = append(selected, standby)
 			selectedByID[standby.NodeID] = struct{}{}
+		} else if offline[id] && assignment.State == cluster.AssignmentStateReplicating {
+			// Retain the established stream for enqueueing. Only healthy targets get lease renewals.
+			offlineStandbyIDs = append(offlineStandbyIDs, id)
 		}
 	}
 	for _, standby := range healthyStandbys {
@@ -220,7 +220,7 @@ func (a *ReplicationAssignmentAllocator) selectTargetStandbys(ctx context.Contex
 		}
 		selected = append(selected, standby)
 	}
-	return selected, nil
+	return selected, offlineStandbyIDs, nil
 }
 
 func (a *ReplicationAssignmentAllocator) shouldRecoverErrorPair(assignment *cluster.ReplicationAssignment, now time.Time) bool {

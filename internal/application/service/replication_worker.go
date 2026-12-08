@@ -19,7 +19,6 @@ import (
 
 	"github.com/yeying-community/warehouse/internal/domain/replication"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
-	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
@@ -33,18 +32,26 @@ type replicationFSApplyRequest struct {
 	IsDir    bool   `json:"isDir"`
 }
 
+type replicationDispatchStore interface {
+	ListPending(ctx context.Context, sourceNodeID, targetNodeID string, generation *int64, limit int) ([]*replication.OutboxEvent, error)
+	MarkDispatched(ctx context.Context, id int64, at time.Time) error
+	MarkFailed(ctx context.Context, id int64, lastError string, nextRetryAt time.Time) error
+	ListRetainedFileVersions(ctx context.Context, sourceNodeID string) (map[string]struct{}, error)
+}
+
 // ReplicationWorker dispatches outbox events from active to standby.
 type ReplicationWorker struct {
 	config       *config.Config
-	outbox       repository.ReplicationOutboxRepository
+	outbox       replicationDispatchStore
 	peerResolver ReplicationPeerResolver
 	client       *http.Client
 	logger       *zap.Logger
 	now          func() time.Time
+	fileVersions *ReplicationFileVersions
 }
 
 // NewReplicationWorker creates the active-side outbox dispatcher.
-func NewReplicationWorker(cfg *config.Config, outbox repository.ReplicationOutboxRepository, peerResolver ReplicationPeerResolver, logger *zap.Logger) *ReplicationWorker {
+func NewReplicationWorker(cfg *config.Config, outbox replicationDispatchStore, peerResolver ReplicationPeerResolver, fileVersions *ReplicationFileVersions, logger *zap.Logger) *ReplicationWorker {
 	if cfg == nil || outbox == nil {
 		return nil
 	}
@@ -55,6 +62,7 @@ func NewReplicationWorker(cfg *config.Config, outbox repository.ReplicationOutbo
 		client:       &http.Client{Timeout: cfg.Replication.RequestTimeout},
 		logger:       logger,
 		now:          time.Now,
+		fileVersions: fileVersions,
 	}
 }
 
@@ -76,6 +84,13 @@ func (w *ReplicationWorker) Run(ctx context.Context) {
 	interval := w.config.Replication.DispatchInterval
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var cleanupTick <-chan time.Time
+	if w.fileVersions != nil {
+		cleanupTicker := time.NewTicker(time.Minute)
+		defer cleanupTicker.Stop()
+		cleanupTick = cleanupTicker.C
+		w.cleanupFileVersions(ctx)
+	}
 
 	w.logger.Info("replication worker started",
 		zap.String("source_node_id", w.config.Node.ID),
@@ -94,11 +109,24 @@ func (w *ReplicationWorker) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-cleanupTick:
+			w.cleanupFileVersions(ctx)
 		case <-ticker.C:
 			if err := w.DispatchOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				w.logger.Error("replication worker dispatch failed", zap.Error(err))
 			}
 		}
+	}
+}
+
+func (w *ReplicationWorker) cleanupFileVersions(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, w.config.Replication.RequestTimeout)
+	defer cancel()
+	err := w.fileVersions.cleanup(ctx, func(ctx context.Context) (map[string]struct{}, error) {
+		return w.outbox.ListRetainedFileVersions(ctx, w.config.Node.ID)
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		w.logger.Warn("replication file version cleanup failed", zap.Error(err))
 	}
 }
 
@@ -240,7 +268,13 @@ func (w *ReplicationWorker) dispatchFileApply(ctx context.Context, peer *Resolve
 		return fmt.Errorf("upsert_file event %d is missing file size", event.ID)
 	}
 
-	fullPath, err := w.resolveLocalPath(*event.Path)
+	var fullPath string
+	var err error
+	if event.FileVersionID != nil {
+		fullPath, err = w.fileVersions.path(*event.FileVersionID)
+	} else {
+		fullPath, err = w.resolveLocalPath(*event.Path)
+	}
 	if err != nil {
 		return err
 	}

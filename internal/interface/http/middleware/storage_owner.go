@@ -1,0 +1,204 @@
+package middleware
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/yeying-community/warehouse/internal/domain/cluster"
+	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
+	"go.uber.org/zap"
+)
+
+const (
+	storageForwardHeader          = "X-Warehouse-Storage-Forward"
+	storageForwardSignatureHeader = "X-Warehouse-Storage-Signature"
+	storageNodeStaleness          = 15 * time.Second
+)
+
+type storageOwnerStore interface {
+	Find(context.Context, string) (repository.StorageOwnerAssignment, error)
+	Pin(context.Context, string, repository.StorageOwnerAssignment, bool) (func(), error)
+}
+
+type storageOwnerContext struct {
+	router *StorageOwnerRouter
+	hop    *storageForward
+}
+
+type storageForward struct {
+	Source string
+	Target string
+	Owner  string
+	Epoch  int64
+	SentAt int64
+}
+
+type StorageOwnerRouter struct {
+	cfg         config.NodeConfig
+	behindProxy bool
+	davPrefix   string
+	owners      storageOwnerStore
+	nodes       repository.ClusterNodeRepository
+	transport   *http.Transport
+	logger      *zap.Logger
+}
+
+func NewStorageOwnerRouter(cfg *config.Config, owners storageOwnerStore, nodes repository.ClusterNodeRepository, logger *zap.Logger) *StorageOwnerRouter {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	davPrefix := strings.Trim(cfg.WebDAV.Prefix, "/")
+	if davPrefix != "" {
+		davPrefix = "/" + davPrefix + "/"
+	} else {
+		davPrefix = "/"
+	}
+	return &StorageOwnerRouter{cfg: cfg.Node, behindProxy: cfg.Security.BehindProxy, davPrefix: davPrefix, owners: owners, nodes: nodes, transport: transport, logger: logger}
+}
+
+// Handle validates one-hop forwarding before the destination runs its normal authentication.
+func (o *StorageOwnerRouter) Handle(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := storageOwnerContext{router: o}
+		wire := r.Header.Get(storageForwardHeader)
+		signature := r.Header.Get(storageForwardSignatureHeader)
+		if wire != "" || signature != "" {
+			rawSignature, err := base64.RawURLEncoding.DecodeString(signature)
+			if err != nil || len(wire) > 4096 || !hmac.Equal(rawSignature, o.sign(r, wire)) {
+				http.Error(w, "Invalid storage forwarding", http.StatusForbidden)
+				return
+			}
+			var hop storageForward
+			raw, err := base64.RawURLEncoding.DecodeString(wire)
+			now := time.Now().Unix()
+			if err != nil || json.Unmarshal(raw, &hop) != nil || hop.Target != o.cfg.ID || hop.Source == o.cfg.ID ||
+				hop.Epoch <= 0 || hop.SentAt < now-30 || hop.SentAt > now+30 {
+				http.Error(w, "Invalid storage forwarding", http.StatusForbidden)
+				return
+			}
+			source, err := o.nodes.Get(r.Context(), hop.Source)
+			if err != nil && !errors.Is(err, cluster.ErrNodeNotFound) {
+				o.unavailable(w, err)
+				return
+			}
+			if source == nil || source.Role != "cluster" {
+				http.Error(w, "Invalid forwarding node", http.StatusForbidden)
+				return
+			}
+			state.hop = &hop
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), storageOwnerContext{}, state)))
+	})
+}
+
+func HasStorageOwnerRouting(ctx context.Context) bool {
+	_, enabled := ctx.Value(storageOwnerContext{}).(storageOwnerContext)
+	return enabled
+}
+
+// ServeStorageOwner returns a release function only when this request can execute locally.
+func ServeStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (func(), bool) {
+	state, enabled := r.Context().Value(storageOwnerContext{}).(storageOwnerContext)
+	if !enabled {
+		return func() {}, true
+	}
+	return state.router.route(w, r, ownerID, state.hop)
+}
+
+func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, hop *storageForward) (func(), bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	assignment, err := o.owners.Find(ctx, ownerID)
+	if err != nil {
+		o.unavailable(w, err)
+		return nil, false
+	}
+	if hop != nil && (hop.Owner != ownerID || hop.Epoch != assignment.Epoch || assignment.NodeID != o.cfg.ID) {
+		o.unavailable(w, repository.ErrStorageOwnerUnavailable)
+		return nil, false
+	}
+	if assignment.NodeID == o.cfg.ID {
+		write := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != "PROPFIND"
+		release, err := o.owners.Pin(ctx, ownerID, assignment, write)
+		if err != nil {
+			o.unavailable(w, err)
+			return nil, false
+		}
+		return release, true
+	}
+	node, err := o.nodes.Get(ctx, assignment.NodeID)
+	if err == nil && (node == nil || node.Role != "cluster" || !node.Healthy(time.Now(), storageNodeStaleness)) {
+		err = repository.ErrStorageOwnerUnavailable
+	}
+	if err != nil {
+		o.unavailable(w, err)
+		return nil, false
+	}
+	if err := config.ValidateClusterNodeURL(node.AdvertiseURL); err != nil {
+		o.unavailable(w, err)
+		return nil, false
+	}
+	target, _ := url.Parse(node.AdvertiseURL)
+	o.forward(w, r, target, storageForward{Source: o.cfg.ID, Target: assignment.NodeID, Owner: ownerID, Epoch: assignment.Epoch, SentAt: time.Now().Unix()})
+	return nil, false
+}
+
+func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, target *url.URL, hop storageForward) {
+	if strings.HasPrefix(r.URL.Path, o.davPrefix) {
+		// WebDAV handlers clear these deadlines on the owner. Apply the same
+		// behavior on the ingress node while it streams the request and response.
+		controller := http.NewResponseController(w)
+		_ = controller.SetReadDeadline(time.Time{})
+		_ = controller.SetWriteDeadline(time.Time{})
+	}
+	raw, _ := json.Marshal(hop)
+	wire := base64.RawURLEncoding.EncodeToString(raw)
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
+	}
+	if value := r.Header.Get("X-Forwarded-Proto"); o.behindProxy && (value == "https" || value == "http") {
+		proto = value
+	}
+	proxy := httputil.ReverseProxy{
+		Transport: o.transport,
+		Rewrite: func(req *httputil.ProxyRequest) {
+			// Preserve escaped paths, the raw query and the original Host for WebDAV Destination.
+			req.Out.URL.Scheme, req.Out.URL.Host = target.Scheme, target.Host
+			req.Out.URL.RawQuery = req.In.URL.RawQuery
+			req.Out.Header.Set("X-Forwarded-Proto", proto)
+			req.Out.Header.Set("X-Forwarded-Host", req.In.Host)
+			req.Out.Header.Set(storageForwardHeader, wire)
+			req.Out.Header.Set(storageForwardSignatureHeader, base64.RawURLEncoding.EncodeToString(o.sign(req.Out, wire)))
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			o.unavailable(w, err)
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+func (o *StorageOwnerRouter) sign(r *http.Request, wire string) []byte {
+	mac := hmac.New(sha256.New, []byte(o.cfg.ForwardingSecret))
+	_, _ = mac.Write([]byte(strings.Join([]string{wire, r.Method, r.Host, r.URL.RequestURI(), r.Header.Get("Destination")}, "\n")))
+	return mac.Sum(nil)
+}
+
+func (o *StorageOwnerRouter) unavailable(w http.ResponseWriter, err error) {
+	if !errors.Is(err, repository.ErrStorageOwnerUnavailable) {
+		o.logger.Warn("storage owner unavailable", zap.Error(err))
+	}
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "Storage owner unavailable", http.StatusServiceUnavailable)
+}

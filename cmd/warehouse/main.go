@@ -122,16 +122,19 @@ func runServer(args []string) {
 	if c.ReplicationWorker != nil && c.ReplicationWorker.Enabled() {
 		startBackground(c.ReplicationWorker.Run)
 	}
+	if c.StorageReplica != nil {
+		startBackground(c.StorageReplica.Run)
+	}
 	if c.ReplicationCleaner != nil && c.ReplicationCleaner.Enabled() {
 		startBackground(c.ReplicationCleaner.Run)
 	}
 	if c.QuotaReconciler != nil && c.QuotaReconciler.Enabled() {
 		startBackground(c.QuotaReconciler.Run)
 	}
-	if c.MultipartService != nil && c.Config.Node.Role != "standby" {
+	if c.MultipartService != nil && c.Config.Node.Role == "active" {
 		startBackground(c.MultipartService.Run)
 	}
-	if c.UploadSessionService != nil && c.Config.Node.Role != "standby" {
+	if c.UploadSessionService != nil && c.Config.Node.Role == "active" {
 		startBackground(c.UploadSessionService.Run)
 	}
 	if c.InternalReplicationHandler != nil {

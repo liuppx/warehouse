@@ -20,6 +20,7 @@ func TestPostgresReplicationOutboxRepositoryAppend(t *testing.T) {
 	repo := NewPostgresReplicationOutboxRepository(db)
 	path := "/apps/demo/readme.txt"
 	sha := "abc123"
+	versionID := "f7e1015d-adad-4ddc-932a-c623c4dbfe1b"
 	size := int64(128)
 	nextRetryAt := time.Date(2026, 3, 8, 10, 0, 0, 0, time.UTC)
 	createdAt := nextRetryAt.Add(5 * time.Second)
@@ -28,9 +29,9 @@ func TestPostgresReplicationOutboxRepositoryAppend(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`
 		INSERT INTO replication_outbox (
 			source_node_id, target_node_id, op, path, from_path, to_path,
-			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error
+			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error, file_version_id
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, status, attempt_count, next_retry_at, created_at, dispatched_at
 	`)).
 		WithArgs(
@@ -47,6 +48,7 @@ func TestPostgresReplicationOutboxRepositoryAppend(t *testing.T) {
 			replication.StatusPending,
 			nextRetryAt,
 			nil,
+			versionID,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "attempt_count", "next_retry_at", "created_at", "dispatched_at"}).
 			AddRow(int64(7), replication.StatusPending, 0, nextRetryAt, createdAt, nil))
@@ -59,6 +61,7 @@ func TestPostgresReplicationOutboxRepositoryAppend(t *testing.T) {
 		Path:          &path,
 		ContentSHA256: &sha,
 		FileSize:      &size,
+		FileVersionID: &versionID,
 		NextRetryAt:   nextRetryAt,
 	}
 	if err := repo.Append(context.Background(), event); err != nil {
@@ -164,9 +167,9 @@ func TestPostgresReplicationOutboxRepositoryAppendBatch(t *testing.T) {
 	insertQuery := regexp.QuoteMeta(`
 		INSERT INTO replication_outbox (
 			source_node_id, target_node_id, op, path, from_path, to_path,
-			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error
+			is_dir, content_sha256, file_size, assignment_generation, status, next_retry_at, last_error, file_version_id
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, status, attempt_count, next_retry_at, created_at, dispatched_at
 	`)
 	mock.ExpectQuery(insertQuery).
@@ -183,6 +186,7 @@ func TestPostgresReplicationOutboxRepositoryAppendBatch(t *testing.T) {
 			generationA,
 			replication.StatusPending,
 			nextRetryAt,
+			nil,
 			nil,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "attempt_count", "next_retry_at", "created_at", "dispatched_at"}).
@@ -201,6 +205,7 @@ func TestPostgresReplicationOutboxRepositoryAppendBatch(t *testing.T) {
 			generationB,
 			replication.StatusPending,
 			nextRetryAt,
+			nil,
 			nil,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "attempt_count", "next_retry_at", "created_at", "dispatched_at"}).
@@ -243,6 +248,29 @@ func testStringPointer(value string) *string {
 	return &v
 }
 
+func TestNextOutboxIDWaitsForInFlightInsertsBeforeInspectingGap(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectExec("LOCK TABLE replication_outbox IN SHARE MODE").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT id FROM replication_outbox
+		WHERE source_node_id = $1 AND target_node_id = $2 AND assignment_generation = $3 AND id > $4
+		ORDER BY id
+		LIMIT 1`)).WithArgs("a", "b", 3, 11).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(14))
+	mock.ExpectCommit()
+	id, err := NewPostgresReplicationOutboxRepository(db).GetNextOutboxID(context.Background(), "a", "b", 3, 11)
+	if err != nil || id != 14 {
+		t.Fatalf("next outbox ID = %d, error = %v", id, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPostgresReplicationOutboxRepositoryListPending(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -259,13 +287,12 @@ func TestPostgresReplicationOutboxRepositoryListPending(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(`
 		SELECT id, source_node_id, target_node_id, op, path, from_path, to_path,
 		       is_dir, content_sha256, file_size, assignment_generation, status, attempt_count,
-		       next_retry_at, last_error, created_at, dispatched_at
+		       next_retry_at, last_error, created_at, dispatched_at, file_version_id, next_retry_at <= NOW()
 		FROM replication_outbox
 		WHERE source_node_id = $1
 		  AND target_node_id = $2
 		  AND assignment_generation = $3
 		  AND status IN ($4, $5)
-		  AND next_retry_at <= NOW()
 		ORDER BY id ASC
 		LIMIT $6
 	`)).
@@ -273,11 +300,19 @@ func TestPostgresReplicationOutboxRepositoryListPending(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "source_node_id", "target_node_id", "op", "path", "from_path", "to_path",
 			"is_dir", "content_sha256", "file_size", "assignment_generation", "status", "attempt_count",
-			"next_retry_at", "last_error", "created_at", "dispatched_at",
+			"next_retry_at", "last_error", "created_at", "dispatched_at", "file_version_id", "ready",
 		}).AddRow(
 			int64(9), "node-a", "node-b", replication.OpMovePath, "/dst", "/src", "/dst",
 			false, nil, nil, assignmentGeneration, replication.StatusFailed, 2,
-			nextRetryAt, "boom", createdAt, dispatchedAt,
+			nextRetryAt, "boom", createdAt, dispatchedAt, nil, true,
+		).AddRow(
+			int64(10), "node-a", "node-b", replication.OpEnsureDir, "/later", nil, nil,
+			true, nil, nil, assignmentGeneration, replication.StatusFailed, 1,
+			nextRetryAt.Add(time.Minute), "retry later", createdAt, nil, nil, false,
+		).AddRow(
+			int64(11), "node-a", "node-b", replication.OpRemovePath, "/dst", nil, nil,
+			false, nil, nil, assignmentGeneration, replication.StatusPending, 0,
+			nextRetryAt, nil, createdAt, nil, nil, true,
 		))
 
 	events, err := repo.ListPending(context.Background(), "node-a", "node-b", &assignmentGeneration, 50)

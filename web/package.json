@@ -11,8 +11,8 @@
     "test": "vitest",
     "test:run": "vitest run",
     "format": "prettier --write \"src/**/*.ts\"",
-    "openapi:lint": "npx --yes --package @redocly/cli@2.12.2 --package yaml@2.8.2 redocly lint ../docs/应用集成/OpenAPI/warehouse.openapi.yaml --config ../redocly.yaml",
-    "openapi:generate": "npx --yes openapi-typescript@7.10.1 ../docs/应用集成/OpenAPI/warehouse.openapi.yaml -o src/api/generated/openapi.d.ts",
+    "openapi:lint": "npx --yes --package @redocly/cli@2.12.2 --package yaml@2.8.2 redocly lint ../docs/openapi/warehouse.openapi.yaml --config ../redocly.yaml",
+    "openapi:generate": "npx --yes openapi-typescript@7.10.1 ../docs/openapi/warehouse.openapi.yaml -o src/api/generated/openapi.d.ts",
     "openapi:check": "npm run openapi:lint && npm run openapi:generate && git diff --exit-code -- src/api/generated/openapi.d.ts"
   },
   "dependencies": {

@@ -39,7 +39,7 @@ func (r *NodeHeartbeatRegistrar) Enabled() bool {
 	if r == nil || r.config == nil {
 		return false
 	}
-	return r.config.Replication.Enabled &&
+	return (r.config.Replication.Enabled || r.config.Node.Role == "cluster") &&
 		strings.TrimSpace(r.config.Node.ID) != "" &&
 		strings.TrimSpace(r.config.Node.AdvertiseURL) != ""
 }

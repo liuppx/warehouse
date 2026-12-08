@@ -51,6 +51,8 @@ func (h *InternalReplicationHandler) HandleBootstrapMark(w http.ResponseWriter, 
 		h.writeError(w, http.StatusBadRequest, "missing "+middleware.InternalNodeIDHeader)
 		return
 	}
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
 	assignment, err := h.requireAssignedSource(r.Context(), sourceNodeID)
 	if err != nil {
 		h.writeStandbyAuthorizationError(w, err)

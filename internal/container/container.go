@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"fmt"
+	stdhttp "net/http"
 	"strings"
 
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
@@ -21,6 +22,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"github.com/yeying-community/warehouse/internal/interface/http"
 	"github.com/yeying-community/warehouse/internal/interface/http/handler"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"github.com/yeying-community/warehouse/internal/interface/s3"
 	"go.uber.org/zap"
 	"golang.org/x/net/webdav"
@@ -32,7 +34,8 @@ type Container struct {
 	Logger *zap.Logger
 
 	// Database
-	DB *database.PostgresDB
+	DB             *database.PostgresDB
+	storageOwnerDB *database.PostgresDB
 
 	// Repositories
 	UserRepository                user.Repository
@@ -62,6 +65,8 @@ type Container struct {
 	PeerResolver                service.ReplicationPeerResolver
 	AssignmentAllocator         *service.ReplicationAssignmentAllocator
 	ReplicationWorker           *service.ReplicationWorker
+	StorageReplica              *service.StorageReplica
+	replicationFileVersions     *service.ReplicationFileVersions
 	ReconcileScanner            *service.ReconcileScanner
 	ReplicationCleaner          *service.ReplicationLifecycleCleaner
 	WebDAVService               *service.WebDAVService
@@ -174,11 +179,16 @@ func (a s3ObjectMetadataRepoAdapter) ListByPrefix(ctx context.Context, userDirec
 }
 
 // NewContainer 创建容器
-func NewContainer(cfg *config.Config) (*Container, error) {
+func NewContainer(cfg *config.Config) (_ *Container, resultErr error) {
 	c := &Container{
 		Config:         cfg,
 		Authenticators: make([]auth.Authenticator, 0),
 	}
+	defer func() {
+		if resultErr != nil {
+			_ = c.Close()
+		}
+	}()
 
 	// 初始化组件
 	if err := c.initLogger(); err != nil {
@@ -323,13 +333,20 @@ func (c *Container) initServices() error {
 	c.PeerResolver = service.NewReplicationPeerResolver(c.Config, c.ClusterNodeRepo, c.ClusterAssignmentRepo)
 	c.NodeHeartbeat = service.NewNodeHeartbeatRegistrar(c.Config, c.ClusterNodeRepo, c.Logger)
 	c.AssignmentAllocator = service.NewReplicationAssignmentAllocator(c.Config, c.ClusterNodeRepo, c.ClusterAssignmentRepo, c.Logger)
-	c.MutationRecorder = service.NewMutationRecorder(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.Logger)
+	if c.Config.Replication.Enabled && c.Config.Node.Role == "active" {
+		fileVersions, err := service.OpenReplicationFileVersions(c.Config.Replication.FileVersionDirectory, c.Config.WebDAV.Directory, c.Config.Node.ID)
+		if err != nil {
+			return err
+		}
+		c.replicationFileVersions = fileVersions
+	}
+	c.MutationRecorder = service.NewMutationRecorder(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.replicationFileVersions, c.Logger)
 	c.ObjectService.SetGuards(c.QuotaService, c.UserRepository, c.MutationRecorder)
 	c.ObjectService.SetShareReferences(c.Config, c.UserShareRepository, c.ShareRepository)
 	c.MultipartService = service.NewMultipartService(c.Config.WebDAV.Directory, c.S3MultipartRepo)
 	c.MultipartService.SetObjectService(c.ObjectService)
 	c.MultipartService.SetQuotaService(c.QuotaService)
-	c.ReplicationWorker = service.NewReplicationWorker(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.Logger)
+	c.ReplicationWorker = service.NewReplicationWorker(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.replicationFileVersions, c.Logger)
 	reconcileScanner, err := service.NewReconcileScanner(c.Config.WebDAV.Directory)
 	if err != nil {
 		return fmt.Errorf("failed to create reconcile scanner: %w", err)
@@ -468,15 +485,22 @@ func (c *Container) initAuthenticators() error {
 		c.Config.Web3.TokenExpiration,
 		c.Config.Web3.RefreshTokenExpiration,
 		ucanVerifier,
-		c.AssetSpaceManager,
+		c.authAssetSpaceManager(),
 		c.Logger,
-		c.Config.Web3.AutoCreateOnUCAN,
+		c.Config.Web3.AutoCreateOnUCAN && c.Config.Node.Role != "cluster",
 	)
 	c.Authenticators = append(c.Authenticators, c.Web3Auth)
 
 	c.Logger.Info("authenticators initialized", zap.Int("count", len(c.Authenticators)))
 
 	return nil
+}
+
+func (c *Container) authAssetSpaceManager() *assetspace.Manager {
+	if c.Config.Node.Role == "cluster" {
+		return nil
+	}
+	return c.AssetSpaceManager
 }
 
 // initHandlers 初始化处理器
@@ -571,6 +595,9 @@ func (c *Container) initHandlers() error {
 	)
 	c.ShareUserHandler.SetSharedResourceAccess(c.SharedResourceAccessService)
 	c.ShareUserHandler.SetPublicShareRepository(c.ShareRepository)
+	if c.Config.Node.Role == "cluster" {
+		c.ShareUserHandler.SetSharedQuota(c.WebDAVService)
+	}
 	// 分组管理处理器
 	c.GroupHandler = handler.NewGroupHandler(
 		c.GroupService,
@@ -626,6 +653,26 @@ func (c *Container) initHTTP() error {
 		c.ToolCredentialHandler,
 		c.Logger,
 	)
+	if c.Config.Node.Role == "cluster" {
+		lockConfig := c.Config.Database
+		// Local storage requests hold a row lock while their handlers use the main pool.
+		lockConfig.MaxIdleConns = 1
+		lockDB, err := database.NewPostgresDB(lockConfig)
+		if err != nil {
+			return fmt.Errorf("open storage owner database pool: %w", err)
+		}
+		c.storageOwnerDB = lockDB
+		owners := repository.NewPostgresStorageOwnerRepository(c.DB.DB, lockDB.DB)
+		var replicaHandler stdhttp.Handler
+		if c.Config.Node.ReplicaDirectory != "" {
+			c.StorageReplica, err = service.OpenStorageReplica(c.Config, owners, c.ClusterNodeRepo, c.RecycleService, c.Logger)
+			if err != nil {
+				return fmt.Errorf("open storage replica directory: %w", err)
+			}
+			replicaHandler = c.StorageReplica.Handler()
+		}
+		c.Router.SetStorageOwnerRouter(middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger), replicaHandler)
+	}
 
 	// 服务器
 	c.Server = http.NewServer(c.Config, c.Router, c.Logger)
@@ -642,8 +689,18 @@ func (c *Container) Close() error {
 	if c.Logger != nil {
 		c.Logger.Info("closing container")
 	}
+	var versionCloseErr error
+	if c.replicationFileVersions != nil {
+		versionCloseErr = c.replicationFileVersions.Close()
+	}
+	if c.StorageReplica != nil {
+		versionCloseErr = c.StorageReplica.Close()
+	}
 
 	// 关闭数据库连接
+	if c.storageOwnerDB != nil {
+		_ = c.storageOwnerDB.Close()
+	}
 	if c.DB != nil {
 		if err := c.DB.Close(); err != nil {
 			c.Logger.Error("failed to close database", zap.Error(err))
@@ -656,5 +713,5 @@ func (c *Container) Close() error {
 		_ = c.Logger.Sync()
 	}
 
-	return nil
+	return versionCloseErr
 }
