@@ -79,7 +79,7 @@ curl --fail http://localhost:6065/api/v1/public/health/readiness
 ## 相关文档
 
 - [文档入口](docs/README.md)和[核心概念](docs/architecture/核心概念.md)
-- [当前架构](docs/architecture/系统架构.md)和[本地盘集群方案](docs/architecture/演进/本地盘集群方案.md)
+- [系统架构](docs/architecture/系统架构.md)、[部署架构](docs/architecture/部署架构.md)和[本地盘集群方案](docs/architecture/演进/本地盘集群方案.md)
 - [OpenAPI](docs/openapi/README.md)和[前端开发说明](web/README.md)
 - [部署手册](docs/operations/部署手册.md)和[运维手册](docs/operations/运维手册.md)
 - [社区 PR 流程](https://github.com/yeying-community/book/blob/main/yeying/specification/GITHUB_PULL_REQUEST.md)

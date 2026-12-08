@@ -7,17 +7,17 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | 任务 | 推荐顺序 |
 | --- | --- |
 | 在网页管理、分享文件和目录，或配置客户端 | [用户指南](clients/用户指南.md) → [共享与授权](business/共享与授权.md) |
-| 理解文件位置、权限、容量和主备关系 | [核心概念](architecture/核心概念.md) → [系统架构](architecture/系统架构.md) → [数据结构](architecture/数据结构.md) |
+| 理解文件位置、权限和容量 | [核心概念](architecture/核心概念.md) → [系统架构](architecture/系统架构.md) → [数据结构](architecture/数据结构.md) |
 | 接入 Warehouse 接口或文件协议 | [OpenAPI](openapi/README.md) → [WebDAV 请求链路](protocols/WebDAV请求链路.md)或 [S3 协议](protocols/S3协议.md) |
 | 让 Knowledge、Skill 或模型客户端访问资产 | [Knowledge 数据接入](integrations/Knowledge数据接入.md)或[大模型接入规范](integrations/大模型接入规范.md) → [资产 Tool 契约](integrations/资产Tool契约.md) → [Tool 凭证与授权](identity/Tool凭证与授权方案.md) |
-| 安装、配置、升级或排查故障 | [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
-| 部署集群路由试点或评审下一阶段能力 | [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群路由试点部署](operations/部署手册.md#本地盘集群路由试点) → [平台能力演进](architecture/演进/平台能力演进.md) |
+| 确认生产拓扑、安装、升级或排查故障 | [部署架构](architecture/部署架构.md) → [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
+| 部署集群路由试点或评审下一阶段能力 | [集群试点拓扑](architecture/部署架构.md#本地盘集群试点) → [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群路由试点部署](operations/部署手册.md#本地盘集群路由试点) → [平台能力演进](architecture/演进/平台能力演进.md) |
 
 ## 目录与权威来源
 
 | 目录 | 职责与关键文档 |
 | --- | --- |
-| `architecture/` | 项目术语以[核心概念](architecture/核心概念.md)为准。当前组件、数据流与边界见[系统架构](architecture/系统架构.md)。持久化模型以[数据结构](architecture/数据结构.md)和[数据库迁移](../internal/infrastructure/database/postgres.go)为准。复制的行为见[高可用与多副本](architecture/高可用与多副本.md)。 |
+| `architecture/` | 项目术语以[核心概念](architecture/核心概念.md)为准。当前组件、数据流与边界见[系统架构](architecture/系统架构.md)，部署拓扑和故障范围见[部署架构](architecture/部署架构.md)。持久化模型以[数据结构](architecture/数据结构.md)和[数据库迁移](../internal/infrastructure/database/postgres.go)为准。复制行为见[高可用与多副本](architecture/系统架构.md#高可用与多副本)。 |
 | `architecture/演进/` | 集中维护[本地盘集群方案](architecture/演进/本地盘集群方案.md)、[平台能力演进](architecture/演进/平台能力演进.md)和[产品定位决策](architecture/演进/产品定位决策.md)。 |
 | `business/` | 定义[资产空间](business/资产空间.md)、[共享与授权](business/共享与授权.md)、[存储配额](business/存储配额.md)、[加密目录](business/加密目录.md)和[通知邮件](business/通知邮件.md)的业务规则。资源共享的受众和操作权限在本目录维护。 |
 | `identity/` | [身份认证](identity/身份认证.md)定义登录、令牌校验和访问身份。模型客户端的凭证范围、撤销等规则见 [Tool 凭证与授权](identity/Tool凭证与授权方案.md)。 |
