@@ -73,7 +73,7 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
     <el-table-column label="名称" min-width="200">
       <template #default="{ row }">
         <div class="file-name">
-          <span class="iconfont icon-wenjian1"></span>
+          <span class="iconfont" :class="row.isDir ? 'icon-wenjianjia' : 'icon-wenjian1'"></span>
           <span class="name" :title="row.name">{{ row.name }}</span>
         </div>
       </template>
@@ -190,7 +190,7 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
       >
         <div class="card-header">
           <div class="file-name">
-            <span class="iconfont icon-wenjian1"></span>
+            <span class="iconfont" :class="row.isDir ? 'icon-wenjianjia' : 'icon-wenjian1'"></span>
             <span class="name" :title="row.name">{{ row.name }}</span>
           </div>
         </div>

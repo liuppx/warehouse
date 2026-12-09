@@ -98,6 +98,7 @@ const sharedActive = ref<ReceivedSharedResource | null>(null)
 const sharedPath = ref('/')
 const sharedEntries = ref<FileItem[]>([])
 const sharedEntriesLoading = ref(false)
+let sharedEntriesRequestSeq = 0
 const showQuotaManage = ref(false)
 const quotaManageLoading = ref(false)
 const adminUsersLoading = ref(false)
@@ -2714,10 +2715,12 @@ function openDirectShareDetail(item: DirectShareItem) {
   openShareDetail('directShare', item)
 }
 
-// Owner-managed direct shares remain on their existing management surface.
-// They are intentionally kept separate from received V3 resource browsing.
+// Owner-managed direct shares live in the owner's asset tree. Open that
+// directory in the regular file view so parent navigation stays consistent.
 function enterDirectShareRoot(item: DirectShareItem) {
-  openDirectShareDetail(item)
+  if (!item.isDir) return
+  detailDrawerVisible.value = false
+  enterFiles(normalizeDirectoryPath(item.path))
 }
 
 function downloadDirectShareRoot(_item: DirectShareItem) {
@@ -4983,15 +4986,21 @@ async function fetchSharedWithMe() {
 
 async function fetchSharedEntries(path: string = sharedPath.value) {
   if (!sharedActive.value) return
+  const requestSeq = ++sharedEntriesRequestSeq
+  const resourceId = sharedActive.value.resourceId
   sharedEntriesLoading.value = true
   try {
-    const data = await directShareApi.listReceivedResourceEntries(sharedActive.value.resourceId, path)
+    const data = await directShareApi.listReceivedResourceEntries(resourceId, path)
+    if (requestSeq !== sharedEntriesRequestSeq || sharedActive.value?.resourceId !== resourceId) return
     sharedEntries.value = data.items
   } catch (error: any) {
+    if (requestSeq !== sharedEntriesRequestSeq || sharedActive.value?.resourceId !== resourceId) return
     console.error('获取共享目录失败:', error)
     showError(error?.message || '获取共享目录失败')
   } finally {
-    sharedEntriesLoading.value = false
+    if (requestSeq === sharedEntriesRequestSeq) {
+      sharedEntriesLoading.value = false
+    }
   }
 }
 
@@ -5040,20 +5049,7 @@ function enterSharedRoot(item: ReceivedSharedResource) {
 
 
 function backToSharedList() {
-  detailDrawerVisible.value = false
-  showSharedWithMe.value = false
-  showShare.value = true
-  showRecycle.value = false
-  showQuotaManage.value = false
-  showGroupView.value = false
-  showHelp.value = false
-  shareTab.value = 'direct'
-  sharedActive.value = null
-  sharedPath.value = '/'
-  sharedEntries.value = []
-  persistView('shareDirect')
-  clearSharedState()
-  fetchDirectShareList()
+  enterSharedWithMeList()
 }
 
 function enterSharedWithMeList() {
@@ -5066,6 +5062,8 @@ function enterSharedWithMeList() {
   showHelp.value = false
   sharedActive.value = null
   sharedPath.value = '/'
+  sharedEntries.value = []
+  sharedEntriesRequestSeq += 1
   persistView('sharedWithMe')
   clearSharedState()
   fetchSharedWithMe()
