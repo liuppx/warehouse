@@ -318,7 +318,9 @@ func (a *Web3Authenticator) VerifySignature(ctx context.Context, address, signat
 	}
 
 	// 删除已使用的挑战
-	a.challengeStore.Delete(address)
+	if !a.challengeStore.Consume(challenge) {
+		return nil, auth.ErrChallengeExpired
+	}
 
 	// 生成 JWT
 	token, err := a.jwtManager.Generate(address)

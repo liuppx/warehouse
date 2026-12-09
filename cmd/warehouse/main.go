@@ -131,10 +131,10 @@ func runServer(args []string) {
 	if c.QuotaReconciler != nil && c.QuotaReconciler.Enabled() {
 		startBackground(c.QuotaReconciler.Run)
 	}
-	if c.MultipartService != nil && c.Config.Node.Role == "active" {
+	if c.MultipartService != nil && (c.Config.Node.Role == "active" || c.Config.Node.Role == "cluster") {
 		startBackground(c.MultipartService.Run)
 	}
-	if c.UploadSessionService != nil && c.Config.Node.Role == "active" {
+	if c.UploadSessionService != nil && (c.Config.Node.Role == "active" || c.Config.Node.Role == "cluster") {
 		startBackground(c.UploadSessionService.Run)
 	}
 	if c.InternalReplicationHandler != nil {

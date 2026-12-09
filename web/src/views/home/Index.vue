@@ -98,6 +98,7 @@ const sharedActive = ref<ReceivedSharedResource | null>(null)
 const sharedPath = ref('/')
 const sharedEntries = ref<FileItem[]>([])
 const sharedEntriesLoading = ref(false)
+let sharedEntriesRequestSeq = 0
 const showQuotaManage = ref(false)
 const quotaManageLoading = ref(false)
 const adminUsersLoading = ref(false)
@@ -283,6 +284,7 @@ function isEncryptedDirectoryPasswordCachedForRoot(rootPath: string | null): boo
 const VIEW_STORAGE_KEY = 'warehouse:lastView'
 const MANAGEMENT_SECTION_STORAGE_KEY = 'warehouse:lastManagementSection'
 const FILE_PATH_STORAGE_KEY = 'warehouse:lastFilePath'
+const FILE_PATH_BY_SPACE_STORAGE_KEY = 'warehouse:lastFilePathBySpace'
 const SHARED_ACTIVE_STORAGE_KEY = 'warehouse:sharedActiveId'
 const SHARED_PATH_STORAGE_KEY = 'warehouse:sharedPath'
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'warehouse:sidebarCollapsed'
@@ -521,7 +523,7 @@ const searchKeyword = computed({
 const searchPlaceholder = computed(() => {
   if (showRecycle.value) return '搜索回收站'
   if (showShare.value) return shareTab.value === 'link' ? '搜索分享链接' : '搜索分享对象'
-  if (showSharedWithMe.value) return sharedActive.value ? '搜索共享内容' : '搜索分享给我'
+  if (showSharedWithMe.value) return '搜索收到的分享'
   return '搜索文件或目录'
 })
 const currentAssetSpace = computed(() => resolveAssetSpaceByPath(currentPath.value))
@@ -583,7 +585,7 @@ const isManagementView = computed(() => showQuotaManage.value || showGroupView.v
 const mobileLocationLabel = computed(() => {
   if (showRecycle.value) return '回收站'
   if (showShare.value) return '分享'
-  if (showSharedWithMe.value) return sharedActive.value ? '共享内容' : '收到的分享'
+  if (showSharedWithMe.value) return '收到的分享'
   if (showHelp.value) return '使用指南'
   if (showQuotaManage.value) return managementSectionLabel.value
   if (showGroupView.value) return '分组管理'
@@ -600,10 +602,10 @@ const mobileLocationText = computed(() => `当前位置：${mobileLocationLabel.
 const detailTitle = computed(() => {
   if (detailMode.value === 'recycle') return '回收站详情'
   if (detailMode.value === 'share') return '分享详情'
-  if (detailMode.value === 'directShare') return '定向分享详情'
-  if (detailMode.value === 'receivedShare') return '共享详情'
+  if (detailMode.value === 'directShare') return '分享对象详情'
+  if (detailMode.value === 'receivedShare') return '收到的分享详情'
   if (detailMode.value === 'sharedEntry') {
-    return detailSharedEntry.value?.isDir ? '共享目录详情' : '共享文件详情'
+    return detailSharedEntry.value?.isDir ? '收到的分享目录详情' : '收到的分享文件详情'
   }
   if (detailMode.value === 'file') {
     return detailFile.value?.isDir ? '目录详情' : '文件详情'
@@ -810,12 +812,6 @@ const sharedBreadcrumbItems = computed(() => {
   }
   return items
 })
-const sharedParentTargetPath = computed(() => {
-  if (sharedPath.value === '/') return '/'
-  const parts = sharedPath.value.split('/').filter(Boolean)
-  parts.pop()
-  return parts.length > 0 ? '/' + parts.join('/') + '/' : '/'
-})
 const sortedFileList = computed(() => [...fileList.value].sort(compareItemsByModifiedDesc))
 const sortedRecycleList = computed(() => [...recycleList.value].sort(compareItemsByDeletedAtDesc))
 const sortedSharedWithMeList = computed(() => [...sharedWithMeList.value].sort(compareItemsByCreatedAtDesc))
@@ -826,15 +822,11 @@ const fileSelectionSummaryText = computed(() => {
   if (count <= 0) return '勾选列表中的资产后，可以执行批量删除'
   return `已选中 ${count} 项资产，可以执行批量删除`
 })
-const shareViewSummary = computed(() => {
-  if (showSharedWithMe.value && !sharedActive.value) {
-    return {
-      title: '分享给我',
-      description: '这里展示其他人共享给你的目录或文件。点击目录可继续浏览，点击文件可查看详情。'
-    }
-  }
-  return null
-})
+const shareHeaderSubtitle = computed(() =>
+  shareTab.value === 'link'
+    ? '管理可通过链接公开访问的内容'
+    : '管理分享给用户或分组的内容'
+)
 const searchToken = computed(() => searchKeyword.value.trim().toLowerCase())
 const filteredFileList = computed(() => {
   const token = searchToken.value
@@ -1609,6 +1601,42 @@ function resolveInitialFilePath(storedPath: string): string {
   return defaultSpace ? defaultSpace.path : '/'
 }
 
+function readAssetSpacePaths(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(FILE_PATH_BY_SPACE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    )
+  } catch {
+    return {}
+  }
+}
+
+function resolveAssetSpacePath(space: AssetSpace): string {
+  const stored = readAssetSpacePaths()[space.key]
+  if (stored && isPathInSpace(stored, space.path)) {
+    return normalizeDirectoryPath(stored)
+  }
+  return normalizeDirectoryPath(space.path)
+}
+
+function rememberAssetSpacePath(path: string): void {
+  const space = resolveAssetSpaceByPath(path)
+  if (!space) return
+  const normalizedPath = normalizeDirectoryPath(path)
+  const paths = readAssetSpacePaths()
+  if (paths[space.key] === normalizedPath) return
+  paths[space.key] = normalizedPath
+  try {
+    localStorage.setItem(FILE_PATH_BY_SPACE_STORAGE_KEY, JSON.stringify(paths))
+  } catch {
+    // ignore storage failure
+  }
+}
+
 function ensureAuthCookie(token: string): void {
   if (!token) return
   document.cookie = `authToken=${token}; path=/; max-age=86400`
@@ -2092,6 +2120,7 @@ async function fetchFiles(path: string = '/') {
     // 先更新 currentPath，再解析
     currentPath.value = path
     localStorage.setItem(FILE_PATH_STORAGE_KEY, currentPath.value)
+    rememberAssetSpacePath(currentPath.value)
     const parsedItems = parsePropfindResponse(text, currentPath.value, DAV_PREFIX)
     const currentDirRoot = normalizeEncryptedRootPath(currentPath.value)
     const hasEncryptionMarker = parsedItems.some(item => isEncryptedDirectoryMetadataFileName(item.name))
@@ -2714,14 +2743,16 @@ function openDirectShareDetail(item: DirectShareItem) {
   openShareDetail('directShare', item)
 }
 
-// Owner-managed direct shares remain on their existing management surface.
-// They are intentionally kept separate from received V3 resource browsing.
+// Owner-managed direct shares live in the owner's asset tree. Open that
+// directory in the regular file view so parent navigation stays consistent.
 function enterDirectShareRoot(item: DirectShareItem) {
-  openDirectShareDetail(item)
+  if (!item.isDir) return
+  detailDrawerVisible.value = false
+  enterFiles(normalizeDirectoryPath(item.path))
 }
 
 function downloadDirectShareRoot(_item: DirectShareItem) {
-  showInfo('定向分享目录请从资产列表下载')
+  showInfo('分享对象目录请从资产列表下载')
 }
 
 function openSharedEntryDetail(item: FileItem) {
@@ -3034,7 +3065,7 @@ async function copyCurrentPath() {
     if (sharedActive.value) {
       text = `${sharedActive.value.name}${sharedPath.value}`
     } else {
-      text = '定向分享'
+      text = '收到的分享'
     }
   } else if (showGroupView.value) {
     text = '分组管理'
@@ -3046,15 +3077,6 @@ async function copyCurrentPath() {
 function goParent() {
   if (!canGoFileParent.value) return
   fetchFiles(fileParentTargetPath.value)
-}
-
-function goSharedParent() {
-  if (sharedPath.value === '/') return
-  const parentPath = sharedParentTargetPath.value
-  detailDrawerVisible.value = false
-  sharedPath.value = parentPath
-  persistSharedState()
-  fetchSharedEntries(parentPath)
 }
 
 // 下载文件
@@ -3150,7 +3172,7 @@ async function revokeSharesBeforeDelete(item: FileItem): Promise<{ proceed: bool
     const label = item.isDir ? '目录' : '文件'
     const parts: string[] = []
     if (affectedLink.length) parts.push(`分享链接 ${affectedLink.length} 个`)
-    if (affectedDirect.length) parts.push(`定向分享 ${affectedDirect.length} 个`)
+    if (affectedDirect.length) parts.push(`分享对象 ${affectedDirect.length} 个`)
     const message = `检测到该${label}存在分享（${parts.join('，')}），删除后分享将失效。是否撤销分享并删除？`
 
     if (!(await confirmAction(message, '删除确认'))) return { proceed: false, skipConfirm: true }
@@ -4564,10 +4586,6 @@ function isSharedBreadcrumbMoveTarget(path: string): boolean {
   return sharedDragMoveTargetPath.value !== '' && normalizeDirectoryPath(path) === sharedDragMoveTargetPath.value
 }
 
-function isSharedParentButtonMoveTarget(): boolean {
-  return sharedPath.value !== '/' && isSharedBreadcrumbMoveTarget(sharedParentTargetPath.value)
-}
-
 function handleSharedBreadcrumbDragEnter(event: DragEvent, path: string) {
   if (!isInternalMoveDrag(event)) return
   if (!canMoveSharedItemToDirectoryPath(draggingSharedItem.value, path)) return
@@ -4598,22 +4616,6 @@ async function handleSharedBreadcrumbDrop(event: DragEvent, path: string) {
   if (!source) return
   if (!canMoveSharedItemToDirectoryPath(source, path)) return
   await moveSharedItemToDirectoryPath(source, path)
-}
-
-function handleSharedParentButtonDragEnter(event: DragEvent) {
-  handleSharedBreadcrumbDragEnter(event, sharedParentTargetPath.value)
-}
-
-function handleSharedParentButtonDragOver(event: DragEvent) {
-  handleSharedBreadcrumbDragOver(event, sharedParentTargetPath.value)
-}
-
-function handleSharedParentButtonDragLeave(event: DragEvent) {
-  handleSharedBreadcrumbDragLeave(event, sharedParentTargetPath.value)
-}
-
-async function handleSharedParentButtonDrop(event: DragEvent) {
-  await handleSharedBreadcrumbDrop(event, sharedParentTargetPath.value)
 }
 
 function handleFileSelectionChange(rows: FileItem[]) {
@@ -4679,7 +4681,7 @@ async function revokeSharesBeforeBatchDelete(items: FileItem[]): Promise<{ proce
     }
     const parts: string[] = []
     if (plan.link.length) parts.push(`分享链接 ${plan.link.length} 个`)
-    if (plan.direct.length) parts.push(`定向分享 ${plan.direct.length} 个`)
+    if (plan.direct.length) parts.push(`分享对象 ${plan.direct.length} 个`)
     const message = `检测到选中项存在分享（${parts.join('，')}），删除后分享将失效。是否撤销分享并删除选中的 ${items.length} 项？`
     if (!(await confirmAction(message, '删除确认'))) return { proceed: false }
 
@@ -4860,7 +4862,8 @@ function enterFiles(path: string = currentPath.value) {
 function enterAssetSpace(spaceKey: string) {
   const target = normalizeAssetSpaces(assetSpaces.value).find(item => item.key === spaceKey)
   if (!target) return
-  enterFiles(target.path)
+  const current = normalizeDirectoryPath(currentPath.value)
+  enterFiles(isPathInSpace(current, target.path) ? current : resolveAssetSpacePath(target))
 }
 
 function getAssetSpaceIcon(spaceKey: string) {
@@ -4983,15 +4986,21 @@ async function fetchSharedWithMe() {
 
 async function fetchSharedEntries(path: string = sharedPath.value) {
   if (!sharedActive.value) return
+  const requestSeq = ++sharedEntriesRequestSeq
+  const resourceId = sharedActive.value.resourceId
   sharedEntriesLoading.value = true
   try {
-    const data = await directShareApi.listReceivedResourceEntries(sharedActive.value.resourceId, path)
+    const data = await directShareApi.listReceivedResourceEntries(resourceId, path)
+    if (requestSeq !== sharedEntriesRequestSeq || sharedActive.value?.resourceId !== resourceId) return
     sharedEntries.value = data.items
   } catch (error: any) {
+    if (requestSeq !== sharedEntriesRequestSeq || sharedActive.value?.resourceId !== resourceId) return
     console.error('获取共享目录失败:', error)
     showError(error?.message || '获取共享目录失败')
   } finally {
-    sharedEntriesLoading.value = false
+    if (requestSeq === sharedEntriesRequestSeq) {
+      sharedEntriesLoading.value = false
+    }
   }
 }
 
@@ -5040,20 +5049,7 @@ function enterSharedRoot(item: ReceivedSharedResource) {
 
 
 function backToSharedList() {
-  detailDrawerVisible.value = false
-  showSharedWithMe.value = false
-  showShare.value = true
-  showRecycle.value = false
-  showQuotaManage.value = false
-  showGroupView.value = false
-  showHelp.value = false
-  shareTab.value = 'direct'
-  sharedActive.value = null
-  sharedPath.value = '/'
-  sharedEntries.value = []
-  persistView('shareDirect')
-  clearSharedState()
-  fetchDirectShareList()
+  enterSharedWithMeList()
 }
 
 function enterSharedWithMeList() {
@@ -5066,6 +5062,8 @@ function enterSharedWithMeList() {
   showHelp.value = false
   sharedActive.value = null
   sharedPath.value = '/'
+  sharedEntries.value = []
+  sharedEntriesRequestSeq += 1
   persistView('sharedWithMe')
   clearSharedState()
   fetchSharedWithMe()
@@ -5092,7 +5090,7 @@ async function revokeShare(item: ShareItem) {
 
 async function revokeDirectShare(item: DirectShareItem) {
   if (!isDirectShareOwner(item)) {
-    showError('仅分享者可以取消该定向分享')
+    showError('仅分享者可以取消该分享对象')
     return
   }
   if (!(await confirmAction(`确定取消分享 ${item.name} 吗？`, '取消分享'))) return
@@ -5118,7 +5116,7 @@ function formatShareMode(mode?: ShareMode | string): string {
 
 function openShareUserDialog(item: FileItem) {
   if (isEncryptedItem(item)) {
-    showError('加密目录文件暂不支持定向分享')
+    showError('加密目录文件暂不支持创建分享对象')
     return
   }
   shareUserTarget.value = item
@@ -5204,7 +5202,7 @@ async function submitShareUser() {
     }
   } catch (error) {
     console.error('定向分享失败:', error)
-    showError('定向分享失败')
+    showError('创建分享对象失败')
   } finally {
     shareUserSubmitting.value = false
   }
@@ -6073,7 +6071,7 @@ onBeforeUnmount(() => {
 
         <div class="nav-block">
           <div class="nav-group">
-            <div class="nav-group-title" v-show="!sidePanelCollapsed">我的资产</div>
+            <div class="nav-group-title" v-show="!sidePanelCollapsed">资产</div>
             <div class="asset-nav-list" v-if="assetSpaces.length">
               <el-tooltip
                 v-for="space in assetSpaces"
@@ -6113,7 +6111,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="nav-group">
-            <div class="nav-group-title" v-show="!sidePanelCollapsed">分享与协作</div>
+            <div class="nav-group-title" v-show="!sidePanelCollapsed">分享</div>
             <div class="nav-list">
               <el-tooltip content="分享" placement="right" :disabled="!sidePanelCollapsed">
                 <button
@@ -6223,30 +6221,42 @@ onBeforeUnmount(() => {
           <div v-if="showListHeader" class="list-header" :class="{ 'list-header-recycle': showRecycle }">
             <div class="list-header-left">
               <div class="path-row">
-              <template v-if="showSharedWithMe && sharedActive">
-                <el-tooltip content="返回共享列表" placement="top">
-                  <el-button circle :icon="ArrowLeft" @click="backToSharedList" />
-                </el-tooltip>
-                <el-tooltip content="返回上级" placement="top">
-                  <el-button
-                    circle
-                    :icon="ArrowUp"
-                    :class="{ 'is-drop-target': isSharedParentButtonMoveTarget() }"
-                    @click="goSharedParent"
-                    :disabled="sharedPath === '/'"
-                    @dragenter="handleSharedParentButtonDragEnter"
-                    @dragover="handleSharedParentButtonDragOver"
-                    @dragleave="handleSharedParentButtonDragLeave"
-                    @drop="handleSharedParentButtonDrop"
-                  />
-                </el-tooltip>
+              <template v-if="showShare">
+                <div class="view-segment">
+                  <el-tooltip
+                    content="生成公开访问链接，适合临时下载或外部访问。创建后会直接得到可复制的链接地址。"
+                    placement="bottom"
+                    :show-after="300"
+                  >
+                    <button
+                      type="button"
+                      class="segment-button"
+                      :class="{ active: shareTab === 'link' }"
+                      @click="switchShareTab('link')"
+                    >
+                      分享链接
+                    </button>
+                  </el-tooltip>
+                  <el-tooltip
+                    content="把目录或文件共享给当前账号体系下的用户、地址或分组，适合协作访问。"
+                    placement="bottom"
+                    :show-after="300"
+                  >
+                    <button
+                      type="button"
+                      class="segment-button"
+                      :class="{ active: shareTab === 'direct' }"
+                      @click="switchShareTab('direct')"
+                    >
+                      分享对象
+                    </button>
+                  </el-tooltip>
+                </div>
               </template>
-              <template v-else-if="showRecycle || showShare || showSharedWithMe">
-                <el-tooltip content="返回文件列表" placement="top">
-                  <el-button circle :icon="ArrowLeft" @click="backToFiles" />
-                </el-tooltip>
+              <template v-else-if="showRecycle">
+                <el-button :icon="ArrowLeft" @click="backToFiles">返回资产</el-button>
               </template>
-              <template v-else>
+              <template v-else-if="!showSharedWithMe">
                 <el-tooltip content="返回上级" placement="top">
                   <el-button
                     circle
@@ -6268,45 +6278,17 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
                 <template v-else-if="showShare">
-                  <div class="path-pill">
-                    <span class="path-label">当前位置</span>
-                    <span class="path-value">分享</span>
-                  </div>
-                  <div class="view-segment">
-                    <el-tooltip
-                      content="生成公开访问链接，适合临时下载或外部访问。创建后会直接得到可复制的链接地址。"
-                      placement="bottom"
-                      :show-after="300"
-                    >
-                      <button
-                        type="button"
-                        class="segment-button"
-                        :class="{ active: shareTab === 'link' }"
-                        @click="switchShareTab('link')"
-                      >
-                        分享链接
-                      </button>
-                    </el-tooltip>
-                    <el-tooltip
-                      content="把目录或文件共享给当前账号体系下的用户、地址或分组，适合协作访问。"
-                      placement="bottom"
-                      :show-after="300"
-                    >
-                      <button
-                        type="button"
-                        class="segment-button"
-                        :class="{ active: shareTab === 'direct' }"
-                        @click="switchShareTab('direct')"
-                      >
-                        分享对象
-                      </button>
-                    </el-tooltip>
-                  </div>
+                  <span class="section-subtitle">{{ shareHeaderSubtitle }}</span>
                 </template>
                 <template v-else-if="showSharedWithMe">
                   <template v-if="sharedActive">
                     <div class="breadcrumb">
                       <el-breadcrumb separator="/">
+                        <el-breadcrumb-item>
+                          <button class="breadcrumb-link" type="button" @click="backToSharedList">
+                            收到的分享
+                          </button>
+                        </el-breadcrumb-item>
                         <el-breadcrumb-item>
                           <button
                             class="breadcrumb-link"
@@ -6344,9 +6326,17 @@ onBeforeUnmount(() => {
                     </div>
                   </template>
                   <template v-else>
-                    <div class="path-pill">
-                      <span class="path-label">当前位置</span>
-                      <span class="path-value">定向分享</span>
+                    <div class="breadcrumb">
+                      <el-breadcrumb separator="/">
+                        <el-breadcrumb-item>
+                          <span class="breadcrumb-current">收到的分享</span>
+                        </el-breadcrumb-item>
+                      </el-breadcrumb>
+                      <el-tooltip content="复制路径" placement="top">
+                        <button type="button" class="copy-icon" @click="copyCurrentPath">
+                          <el-icon><DocumentCopy /></el-icon>
+                        </button>
+                      </el-tooltip>
                     </div>
                   </template>
                 </template>
@@ -6938,10 +6928,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div v-else class="content-body table-wrapper">
-            <div v-if="shareViewSummary" class="view-summary-bar">
-              <div class="view-summary-title">{{ shareViewSummary.title }}</div>
-              <div class="view-summary-text">{{ shareViewSummary.description }}</div>
-            </div>
             <div v-if="fileSelectionMode" class="selection-summary-bar">
               <div class="selection-summary-main">
                 <span class="selection-summary-title">已进入批量操作模式</span>
@@ -8099,17 +8085,6 @@ onBeforeUnmount(() => {
 }
 
 
-.path-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: #f5f7fa;
-  color: #606266;
-  font-size: 12px;
-}
-
 .view-segment {
   display: inline-flex;
   align-items: center;
@@ -8140,10 +8115,6 @@ onBeforeUnmount(() => {
   background: #fff;
   color: #1c4fb8;
   box-shadow: 0 4px 12px rgba(64, 158, 255, 0.16);
-}
-
-.path-label {
-  color: #909399;
 }
 
 .breadcrumb {
@@ -8192,6 +8163,12 @@ onBeforeUnmount(() => {
 
 .crypto-pill-actions :deep(.el-button) {
   padding-inline: 4px;
+}
+
+.breadcrumb-current {
+  font-size: 12px;
+  color: #409eff;
+  font-weight: 500;
 }
 
 .breadcrumb-link {
@@ -8578,29 +8555,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.view-summary-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  margin-bottom: 12px;
-  border-radius: 14px;
-  background: #f7f9fc;
-  border: 1px solid #eef1f4;
-}
-
-.view-summary-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1f2d3d;
-}
-
-.view-summary-text {
-  font-size: 12px;
-  line-height: 1.6;
-  color: #606266;
 }
 
 .drop-mask {

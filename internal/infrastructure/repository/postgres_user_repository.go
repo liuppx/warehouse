@@ -12,13 +12,16 @@ import (
 
 // PostgresUserRepository PostgreSQL 用户仓储
 type PostgresUserRepository struct {
-	db *database.PostgresDB
+	db          *database.PostgresDB
+	newUserNode string
 }
 
 // NewPostgresUserRepository 创建 PostgreSQL 用户仓储
 func NewPostgresUserRepository(db *database.PostgresDB) (*PostgresUserRepository, error) {
 	return &PostgresUserRepository{db: db}, nil
 }
+
+func (r *PostgresUserRepository) SetNewUserStorageNode(node string) { r.newUserNode = node }
 
 // FindByUsername 根据用户名查找用户
 func (r *PostgresUserRepository) FindByUsername(ctx context.Context, username string) (*user.User, error) {
@@ -328,6 +331,11 @@ func (r *PostgresUserRepository) Save(ctx context.Context, u *user.User) error {
 		return fmt.Errorf("failed to save user: %w", err)
 	}
 
+	if !exists && r.newUserNode != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_storage_owners (owner_user_id, node_id, directory) VALUES ($1,$2,$3)`, u.ID, r.newUserNode, u.Directory); err != nil {
+			return fmt.Errorf("assign new user storage: %w", err)
+		}
+	}
 	// 删除旧规则
 	_, err = tx.ExecContext(ctx, "DELETE FROM user_rules WHERE user_id = $1", u.ID)
 	if err != nil {

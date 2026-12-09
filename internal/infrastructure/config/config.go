@@ -53,6 +53,7 @@ type NodeConfig struct {
 	ID               string        `yaml:"id"`
 	Role             string        `yaml:"role"`
 	AdvertiseURL     string        `yaml:"advertise_url"`
+	LoginNodeID      string        `yaml:"login_node_id"`
 	ForwardingSecret string        `yaml:"forwarding_secret"`
 	ReplicaDirectory string        `yaml:"replica_directory"`
 	ReplicaInterval  time.Duration `yaml:"replica_interval"`

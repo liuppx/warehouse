@@ -39,6 +39,8 @@ func runHACommand(args []string) error {
 		return runHABootstrap(args[1:])
 	case "cleanup":
 		return runHACleanup(args[1:])
+	case "init-owners":
+		return runHAInitOwners(args[1:])
 	case "promote-replica":
 		return runHAPromoteReplica(args[1:])
 	case "-h", "--help", "help":
@@ -694,6 +696,7 @@ func printHAHelp() {
 	fmt.Println("  warehouse ha reconcile status -c config.yaml [--peer] [--base-url URL] [--target-node-id ID]")
 	fmt.Println("  warehouse ha bootstrap mark -c config.yaml [--peer] [--base-url URL] [--target-node-id ID] [--outbox-id N]")
 	fmt.Println("  warehouse ha cleanup history -c config.yaml [--dry-run]")
+	fmt.Println("  warehouse ha init-owners -c config.yaml [--apply]")
 	fmt.Println("  warehouse ha promote-replica -c config.yaml --owner-id ID --source-node ID --epoch N --source-stopped")
 }
 

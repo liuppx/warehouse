@@ -33,10 +33,12 @@ type storageOwnerStore interface {
 
 type storageOwnerContext struct {
 	router *StorageOwnerRouter
+	s3     bool
 	hop    *storageForward
 }
 
 type storageForward struct {
+	S3     bool `json:",omitempty"`
 	Source string
 	Target string
 	Owner  string
@@ -69,8 +71,26 @@ func NewStorageOwnerRouter(cfg *config.Config, owners storageOwnerStore, nodes r
 
 // Handle validates one-hop forwarding before the destination runs its normal authentication.
 func (o *StorageOwnerRouter) Handle(next http.Handler) http.Handler {
+	return o.HandleHTTP(next, nil)
+}
+
+func (o *StorageOwnerRouter) HandleHTTP(next, forwardedS3 http.Handler) http.Handler {
+	return o.handle(next, forwardedS3, false)
+}
+
+func (o *StorageOwnerRouter) HandleS3(next http.Handler) http.Handler {
+	return o.handle(next, nil, true)
+}
+
+// S3 peers use the registered HTTP origin. Only a verified hop can select the
+// S3 handler on that port. Both endpoints then run the normal SigV4 checks.
+func (o *StorageOwnerRouter) handle(next, forwardedS3 http.Handler, s3Ingress bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		state := storageOwnerContext{router: o}
+		if s3Ingress && !o.behindProxy {
+			r.Header.Del("X-Forwarded-Proto")
+		}
+		handler := next
+		state := storageOwnerContext{router: o, s3: s3Ingress}
 		wire := r.Header.Get(storageForwardHeader)
 		signature := r.Header.Get(storageForwardSignatureHeader)
 		if wire != "" || signature != "" {
@@ -96,9 +116,17 @@ func (o *StorageOwnerRouter) Handle(next http.Handler) http.Handler {
 				http.Error(w, "Invalid forwarding node", http.StatusForbidden)
 				return
 			}
+			if s3Ingress || (hop.S3 && forwardedS3 == nil) {
+				http.Error(w, "Unexpected forwarding endpoint", http.StatusForbidden)
+				return
+			}
+			if hop.S3 {
+				handler = forwardedS3
+				state.s3 = true
+			}
 			state.hop = &hop
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), storageOwnerContext{}, state)))
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), storageOwnerContext{}, state)))
 	})
 }
 
@@ -113,10 +141,11 @@ func ServeStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (
 	if !enabled {
 		return func() {}, true
 	}
-	return state.router.route(w, r, ownerID, state.hop)
+	return state.router.route(w, r, ownerID, state)
 }
 
-func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, hop *storageForward) (func(), bool) {
+func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, state storageOwnerContext) (func(), bool) {
+	hop := state.hop
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	assignment, err := o.owners.Find(ctx, ownerID)
@@ -150,12 +179,12 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 		return nil, false
 	}
 	target, _ := url.Parse(node.AdvertiseURL)
-	o.forward(w, r, target, storageForward{Source: o.cfg.ID, Target: assignment.NodeID, Owner: ownerID, Epoch: assignment.Epoch, SentAt: time.Now().Unix()})
+	o.forward(w, r, target, storageForward{S3: state.s3, Source: o.cfg.ID, Target: assignment.NodeID, Owner: ownerID, Epoch: assignment.Epoch, SentAt: time.Now().Unix()})
 	return nil, false
 }
 
 func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, target *url.URL, hop storageForward) {
-	if strings.HasPrefix(r.URL.Path, o.davPrefix) {
+	if strings.HasPrefix(r.URL.Path, o.davPrefix) || (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/public/uploads/sessions/")) {
 		// WebDAV handlers clear these deadlines on the owner. Apply the same
 		// behavior on the ingress node while it streams the request and response.
 		controller := http.NewResponseController(w)

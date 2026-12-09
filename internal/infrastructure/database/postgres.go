@@ -185,6 +185,7 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			completed_at TIMESTAMP NULL,
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		)`,
+		`ALTER TABLE s3_multipart_uploads ADD COLUMN IF NOT EXISTS storage_node_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS s3_multipart_parts (
 			upload_id VARCHAR(100) NOT NULL REFERENCES s3_multipart_uploads(id) ON DELETE CASCADE,
 			part_number INTEGER NOT NULL,

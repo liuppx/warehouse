@@ -405,6 +405,7 @@ func (l *Loader) validateNode(config *Config) error {
 	}
 
 	config.Node.ID = strings.TrimSpace(config.Node.ID)
+	config.Node.LoginNodeID = strings.TrimSpace(config.Node.LoginNodeID)
 	config.Node.AdvertiseURL = strings.TrimSpace(config.Node.AdvertiseURL)
 	config.Node.ReplicaDirectory = strings.TrimSpace(config.Node.ReplicaDirectory)
 	if config.Node.ReplicaDirectory != "" {
@@ -435,8 +436,8 @@ func (l *Loader) validateNode(config *Config) error {
 		if err := ValidateClusterNodeURL(config.Node.AdvertiseURL); err != nil {
 			return err
 		}
-		if config.Replication.Enabled || config.S3.Enabled {
-			return errors.New("cluster pilot requires replication.enabled and s3.enabled to be false")
+		if config.Replication.Enabled {
+			return errors.New("cluster role requires replication.enabled to be false")
 		}
 	}
 	return nil

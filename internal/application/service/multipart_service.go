@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -77,6 +78,8 @@ func (s *MultipartService) UploadPart(ctx context.Context, owner *user.User, upl
 	if partNumber < 1 || partNumber > 10000 {
 		return nil, fmt.Errorf("invalid part number")
 	}
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
 	upload, err := s.repo.FindUpload(ctx, uploadID)
 	if err != nil {
 		return nil, err
@@ -84,8 +87,6 @@ func (s *MultipartService) UploadPart(ctx context.Context, owner *user.User, upl
 	if upload.OwnerUserID != owner.ID || upload.Status != s3multipart.StatusActive || time.Now().After(upload.ExpiresAt) {
 		return nil, s3multipart.ErrNotFound
 	}
-	unlock := s.lockUpload(uploadID)
-	defer unlock()
 	partPath := filepath.Join(upload.StagingPath, fmt.Sprintf("part-%05d", partNumber))
 	tmpPath := partPath + ".tmp"
 	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -172,11 +173,13 @@ func (s *MultipartService) Abort(ctx context.Context, owner *user.User, uploadID
 	if owner == nil || s.repo == nil {
 		return fmt.Errorf("multipart service is not configured")
 	}
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
 	upload, err := s.repo.FindUpload(ctx, uploadID)
 	if err != nil {
 		return err
 	}
-	if upload.OwnerUserID != owner.ID {
+	if upload.OwnerUserID != owner.ID || upload.Status != s3multipart.StatusActive {
 		return s3multipart.ErrNotFound
 	}
 	if err := s.repo.SetUploadStatus(ctx, uploadID, s3multipart.StatusAborted, nil); err != nil {
@@ -214,11 +217,11 @@ func (s *MultipartService) CleanupExpired(ctx context.Context, now time.Time) (i
 	}
 	cleaned := 0
 	for _, item := range items {
-		if err := s.repo.SetUploadStatus(ctx, item.ID, s3multipart.StatusAborted, nil); err != nil {
-			return cleaned, err
-		}
-		s.releaseStaging(ctx, item.OwnerUserID, item.ID)
-		if err := os.RemoveAll(item.StagingPath); err != nil {
+		// Abort reloads the row under the same upload lock used by writers.
+		if err := s.Abort(ctx, &user.User{ID: item.OwnerUserID}, item.ID); err != nil {
+			if errors.Is(err, s3multipart.ErrNotFound) {
+				continue
+			}
 			return cleaned, err
 		}
 		cleaned++
@@ -248,6 +251,8 @@ func (s *MultipartService) Complete(ctx context.Context, owner *user.User, uploa
 	if owner == nil || s.repo == nil || s.objects == nil {
 		return nil, fmt.Errorf("multipart service is not configured")
 	}
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
 	upload, err := s.repo.FindUpload(ctx, uploadID)
 	if err != nil {
 		return nil, err

@@ -38,6 +38,7 @@ type Router struct {
 	toolCredentialHandler      *handler.ToolCredentialHandler
 	logger                     *zap.Logger
 	storageOwners              *middleware.StorageOwnerRouter
+	forwardedS3                http.Handler
 	storageReplica             http.Handler
 }
 
@@ -45,6 +46,8 @@ func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, re
 	r.storageOwners = owners
 	r.storageReplica = replica
 }
+
+func (r *Router) SetForwardedS3(h http.Handler) { r.forwardedS3 = h }
 
 // NewRouter 创建路由器
 func NewRouter(
@@ -101,26 +104,7 @@ func NewRouter(
 	}
 }
 
-// Setup 设置路由
-func (r *Router) Setup() http.Handler {
-	mux := http.NewServeMux()
-
-	// 健康检查路由（无需认证）
-	mux.HandleFunc("/api/v1/public/health/heartbeat", r.healthHandler.Handle)
-	mux.HandleFunc("/api/v1/public/health/readiness", r.healthHandler.HandleReadiness)
-	if r.storageOwners != nil {
-		r.setupClusterStorage(mux)
-		return r.applyMiddlewares(r.storageOwners.Handle(mux))
-	}
-	if r.internalReplicationHandler != nil {
-		mux.Handle("/api/v1/internal/replication/fs/apply", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFSApply)))
-		mux.Handle("/api/v1/internal/replication/file", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFileApply)))
-		mux.Handle("/api/v1/internal/replication/status", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleStatus)))
-		mux.Handle("/api/v1/internal/replication/bootstrap/mark", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleBootstrapMark)))
-		mux.Handle("/api/v1/internal/replication/reconcile/start", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileStart)))
-		mux.Handle("/api/v1/internal/replication/reconcile/apply-batch", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileApplyBatch)))
-	}
-
+func (r *Router) setupLogin(mux *http.ServeMux) {
 	// Web3 认证路由（无需认证）
 	mux.HandleFunc("/api/v1/public/auth/challenge", r.web3Handler.HandleChallenge)
 	mux.HandleFunc("/api/v1/public/auth/verify", r.web3Handler.HandleVerify)
@@ -137,6 +121,41 @@ func (r *Router) Setup() http.Handler {
 	if r.emailAuthHandler != nil {
 		mux.HandleFunc("/api/v1/public/auth/email/code", r.emailAuthHandler.HandleSendCode)
 		mux.HandleFunc("/api/v1/public/auth/email/login", r.emailAuthHandler.HandleLogin)
+	}
+
+}
+
+func (r *Router) setupS3Credentials(mux *http.ServeMux) {
+	if r.s3CredentialHandler != nil {
+		mux.Handle("/api/v1/public/s3/credentials/list", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleList)))
+		mux.Handle("/api/v1/public/s3/credentials/create", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleCreate)))
+		mux.Handle("/api/v1/public/s3/credentials/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleRevoke)))
+		mux.Handle("/api/v1/public/s3/credentials/delete", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleDelete)))
+	}
+}
+
+// Setup 设置路由
+func (r *Router) Setup() http.Handler {
+	mux := http.NewServeMux()
+
+	// 健康检查路由（无需认证）
+	mux.HandleFunc("/api/v1/public/health/heartbeat", r.healthHandler.Handle)
+	mux.HandleFunc("/api/v1/public/health/readiness", r.healthHandler.HandleReadiness)
+	r.setupS3Credentials(mux)
+	if r.storageOwners == nil || r.config.Node.ID == r.config.Node.LoginNodeID {
+		r.setupLogin(mux)
+	}
+	if r.storageOwners != nil {
+		r.setupClusterStorage(mux)
+		return r.applyMiddlewares(r.storageOwners.HandleHTTP(mux, r.forwardedS3))
+	}
+	if r.internalReplicationHandler != nil {
+		mux.Handle("/api/v1/internal/replication/fs/apply", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFSApply)))
+		mux.Handle("/api/v1/internal/replication/file", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFileApply)))
+		mux.Handle("/api/v1/internal/replication/status", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleStatus)))
+		mux.Handle("/api/v1/internal/replication/bootstrap/mark", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleBootstrapMark)))
+		mux.Handle("/api/v1/internal/replication/reconcile/start", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileStart)))
+		mux.Handle("/api/v1/internal/replication/reconcile/apply-batch", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileApplyBatch)))
 	}
 
 	// API 路由（需要认证）
@@ -205,12 +224,7 @@ func (r *Router) Setup() http.Handler {
 		mux.Handle("/api/v1/public/webdav/access-keys/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleRevoke)))
 		mux.Handle("/api/v1/public/webdav/access-keys/delete", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleDelete)))
 	}
-	if r.s3CredentialHandler != nil {
-		mux.Handle("/api/v1/public/s3/credentials/list", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleList)))
-		mux.Handle("/api/v1/public/s3/credentials/create", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleCreate)))
-		mux.Handle("/api/v1/public/s3/credentials/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleRevoke)))
-		mux.Handle("/api/v1/public/s3/credentials/delete", r.createAuthenticatedHandler(http.HandlerFunc(r.s3CredentialHandler.HandleDelete)))
-	}
+
 	if r.toolCredentialHandler != nil {
 		mux.Handle("/api/v1/public/tools/credentials", r.createAuthenticatedHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			switch req.Method {
