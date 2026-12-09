@@ -15,6 +15,9 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 	mux.Handle(webdavPrefix, r.createAuthenticatedHandler(withCurrentStorageOwner(r.webdavHandler.Handle)))
 	mux.Handle(webdavPrefix+"share/", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleDAV)))
 	for path, next := range map[string]http.HandlerFunc{
+		"/api/v1/public/share/list":               r.shareHandler.HandleList,
+		"/api/v1/public/share/user/create":        r.shareUserHandler.HandleCreate,
+		"/api/v1/public/share/user/list":          r.shareUserHandler.HandleListMine,
 		"/api/v1/public/assets/spaces":            r.assetsHandler.GetSpaces,
 		"/api/v1/public/assets/object":            r.assetObjectHandler.HandleObject,
 		"/api/v1/public/assets/object/content":    r.assetObjectHandler.HandleObjectContent,
@@ -28,15 +31,26 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 		mux.Handle(path, r.createAuthenticatedHandler(withCurrentStorageOwner(next)))
 	}
 	for path, next := range map[string]http.HandlerFunc{
+		"/api/v1/public/webdav/user/info":        r.userHandler.GetUserInfo,
+		"/api/v1/public/webdav/quota":            r.quotaHandler.GetUserQuota,
+		"/api/v1/public/share/user/received":     r.shareUserHandler.HandleListReceived,
+		"/api/v1/public/uploads/sessions":        r.uploadSessionHandler.HandleCreate,
+		"/api/v1/public/uploads/sessions/":       r.uploadSessionHandler.HandleItem,
 		"/api/v1/public/share/user/entries":      r.shareUserHandler.HandleEntries,
 		"/api/v1/public/share/user/download":     r.shareUserHandler.HandleDownload,
 		"/api/v1/public/share/user/upload":       r.shareUserHandler.HandleUpload,
+		"/api/v1/public/share/resource/folder":   r.shareUserHandler.HandleResourceCreateFolder,
 		"/api/v1/public/share/resource/entries":  r.shareUserHandler.HandleResourceEntries,
 		"/api/v1/public/share/resource/download": r.shareUserHandler.HandleResourceDownload,
 	} {
 		mux.Handle(path, r.createAuthenticatedHandler(next))
 	}
-	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/public/share/list", "/api/v1/public/share/revoke", "/api/v1/"} {
+	if r.notificationHandler != nil {
+		mux.Handle("/api/v1/public/notifications/unread-count", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleUnreadCount)))
+		mux.Handle("/api/v1/public/notifications/list", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleList)))
+		mux.Handle("/api/v1/public/notifications/stream", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleStream)))
+	}
+	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/public/share/revoke", "/api/v1/"} {
 		mux.HandleFunc(path, http.NotFound)
 	}
 	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)

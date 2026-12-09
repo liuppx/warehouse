@@ -341,3 +341,23 @@ func (r *uploadSessionTestRecorder) UpsertFile(_ context.Context, fullPath strin
 func (r *uploadSessionTestRecorder) MovePath(context.Context, string, string, bool) error { return nil }
 func (r *uploadSessionTestRecorder) CopyPath(context.Context, string, string, bool) error { return nil }
 func (r *uploadSessionTestRecorder) RemovePath(context.Context, string, bool) error       { return nil }
+
+func TestClusterSessionRoutingBindsOwnerAndUploader(t *testing.T) {
+	cfg := uploadSessionTestConfig(t.TempDir())
+	cfg.Node.Role = "cluster"
+	cfg.Node.ForwardingSecret = strings.Repeat("a", 32)
+	svc := &UploadSessionService{config: cfg}
+	id := svc.newSessionID("shared-owner", "receiver")
+	owner, err := svc.SessionRoutingOwner("receiver", id)
+	if err != nil || owner != "shared-owner" {
+		t.Fatalf("owner = %q, err = %v", owner, err)
+	}
+	for _, tc := range []struct{ uploader, id string }{
+		{"other", id}, {"receiver", "replacement." + strings.SplitN(id, ".", 2)[1]},
+		{"receiver", "legacy-uuid"},
+	} {
+		if _, err := svc.SessionRoutingOwner(tc.uploader, tc.id); !errors.Is(err, ErrUploadSessionNotFound) {
+			t.Errorf("unexpected routing result: %v", err)
+		}
+	}
+}

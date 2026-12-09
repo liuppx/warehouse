@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,6 +142,53 @@ func NewUploadSessionService(
 	}
 }
 
+// RoutingOwner resolves only shared metadata. The owner repeats authorization
+// and checks the actual destination on disk while its assignment is pinned.
+func (s *UploadSessionService) RoutingOwner(ctx context.Context, uploader *user.User, input UploadSessionCreateInput) (string, error) {
+	if id := strings.TrimSpace(input.ResourceID); id != "" {
+		resource, err := s.sharedResourceAccess.Authorize(ctx, id, uploader.ID, "create", time.Now())
+		if err != nil {
+			return "", ErrUploadSessionForbidden
+		}
+		return resource.OwnerUserID, nil
+	}
+	if id := strings.TrimSpace(input.ShareID); id != "" {
+		_, owner, err := s.shareUserService.ResolveForTarget(ctx, uploader, id, "create", "update")
+		if err != nil {
+			return "", err
+		}
+		return owner.ID, nil
+	}
+	return uploader.ID, nil
+}
+
+func (s *UploadSessionService) sessionTag(uploader, prefix string) string {
+	mac := hmac.New(sha256.New, []byte(s.config.Node.ForwardingSecret))
+	fmt.Fprintf(mac, "upload-session\x00%s\x00%s", uploader, prefix)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *UploadSessionService) newSessionID(owner, uploader string) string {
+	id := uuid.NewString()
+	if s.config.Node.Role != "cluster" {
+		return id
+	}
+	prefix := base64.RawURLEncoding.EncodeToString([]byte(owner)) + "." + id
+	return prefix + "." + s.sessionTag(uploader, prefix)
+}
+
+func (s *UploadSessionService) SessionRoutingOwner(uploader, id string) (string, error) {
+	parts := strings.Split(id, ".")
+	if len(parts) != 3 || len(id) > 160 || !hmac.Equal([]byte(s.sessionTag(uploader, parts[0]+"."+parts[1])), []byte(parts[2])) {
+		return "", ErrUploadSessionNotFound
+	}
+	owner, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || len(owner) == 0 {
+		return "", ErrUploadSessionNotFound
+	}
+	return string(owner), nil
+}
+
 func (s *UploadSessionService) Create(ctx context.Context, uploader *user.User, input UploadSessionCreateInput) (*UploadSession, error) {
 	if uploader == nil {
 		return nil, ErrUploadSessionForbidden
@@ -175,7 +224,7 @@ func (s *UploadSessionService) Create(ctx context.Context, uploader *user.User, 
 	}
 	now := time.Now()
 	session := &UploadSession{
-		ID:             uuid.NewString(),
+		ID:             s.newSessionID(target.Owner.ID, uploader.ID),
 		UploaderUserID: uploader.ID,
 		OwnerUserID:    target.Owner.ID,
 		OwnerUsername:  target.Owner.Username,
@@ -183,6 +232,7 @@ func (s *UploadSessionService) Create(ctx context.Context, uploader *user.User, 
 		TargetPath:     target.TargetPath,
 		TargetFullPath: target.FullPath,
 		ShareID:        strings.TrimSpace(input.ShareID),
+		ResourceID:     strings.TrimSpace(input.ResourceID),
 		Size:           input.Size,
 		ChunkSize:      chunkSize,
 		FileName:       strings.TrimSpace(input.FileName),
@@ -462,6 +512,9 @@ func (s *UploadSessionService) authorizeSession(ctx context.Context, uploader *u
 	target, _, err := s.resolveTarget(ctx, uploader, input)
 	if err != nil {
 		return nil, err
+	}
+	if target.Owner.ID != session.OwnerUserID {
+		return nil, ErrUploadSessionForbidden
 	}
 	session.TargetFullPath = target.FullPath
 	session.TargetPath = target.TargetPath

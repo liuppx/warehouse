@@ -19,7 +19,10 @@ type S3MultipartRepository interface {
 	ListExpiredUploads(context.Context, time.Time) ([]*s3multipart.Upload, error)
 }
 
-type PostgresS3MultipartRepository struct{ db *sql.DB }
+type PostgresS3MultipartRepository struct {
+	db          *sql.DB
+	storageNode string
+}
 
 // ReserveStaging atomically reserves or releases temporary multipart bytes.
 // A positive delta is accepted only when formal and staged usage fit the quota.
@@ -27,19 +30,17 @@ func (r *PostgresS3MultipartRepository) ReserveStaging(ctx context.Context, user
 	if delta == 0 {
 		return nil
 	}
-	query := `
-		INSERT INTO s3_multipart_staging_usage (user_id, bytes, updated_at)
-		SELECT $1, $2, NOW()
-		WHERE $5 >= 0 AND ($3 = 0 OR $4 + $2 <= $3)
-		ON CONFLICT (user_id) DO UPDATE
-		SET bytes = s3_multipart_staging_usage.bytes + $5, updated_at = NOW()
-		WHERE s3_multipart_staging_usage.bytes + $5 >= 0
-		  AND ($3 = 0 OR $4 + s3_multipart_staging_usage.bytes + $5 <= $3)`
-	var initial int64
-	if delta > 0 {
-		initial = delta
+	var result sql.Result
+	var err error
+	if delta < 0 {
+		result, err = r.db.ExecContext(ctx, `UPDATE s3_multipart_staging_usage SET bytes=bytes+$2, updated_at=NOW()
+            WHERE user_id=$1 AND bytes+$2 >= 0`, userID, delta)
+	} else {
+		result, err = r.db.ExecContext(ctx, `INSERT INTO s3_multipart_staging_usage(user_id, bytes, updated_at)
+            SELECT $1, $2::bigint, NOW() WHERE $3::bigint=0 OR $4::bigint+$2 <= $3
+            ON CONFLICT (user_id) DO UPDATE SET bytes=s3_multipart_staging_usage.bytes+EXCLUDED.bytes, updated_at=NOW()
+            WHERE $3=0 OR $4+s3_multipart_staging_usage.bytes+EXCLUDED.bytes <= $3`, userID, delta, quota, usedSpace)
 	}
-	result, err := r.db.ExecContext(ctx, query, userID, initial, quota, usedSpace, delta)
 	if err != nil {
 		return fmt.Errorf("reserve multipart staging: %w", err)
 	}
@@ -56,8 +57,10 @@ func NewPostgresS3MultipartRepository(db *sql.DB) *PostgresS3MultipartRepository
 	return &PostgresS3MultipartRepository{db: db}
 }
 
+func (r *PostgresS3MultipartRepository) SetStorageNode(id string) { r.storageNode = id }
+
 func (r *PostgresS3MultipartRepository) CreateUpload(ctx context.Context, item *s3multipart.Upload) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO s3_multipart_uploads (id, owner_user_id, bucket, object_key, staging_path, status, content_type, initiated_at, expires_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, item.ID, item.OwnerUserID, item.Bucket, item.ObjectKey, item.StagingPath, item.Status, item.ContentType, item.InitiatedAt, item.ExpiresAt, item.UpdatedAt)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO s3_multipart_uploads (id, owner_user_id, bucket, object_key, staging_path, status, content_type, initiated_at, expires_at, updated_at, storage_node_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, item.ID, item.OwnerUserID, item.Bucket, item.ObjectKey, item.StagingPath, item.Status, item.ContentType, item.InitiatedAt, item.ExpiresAt, item.UpdatedAt, r.storageNode)
 	if err != nil {
 		return fmt.Errorf("create multipart upload: %w", err)
 	}
@@ -67,7 +70,7 @@ func (r *PostgresS3MultipartRepository) CreateUpload(ctx context.Context, item *
 func (r *PostgresS3MultipartRepository) FindUpload(ctx context.Context, id string) (*s3multipart.Upload, error) {
 	item := &s3multipart.Upload{}
 	var completed sql.NullTime
-	err := r.db.QueryRowContext(ctx, `SELECT id, owner_user_id, bucket, object_key, staging_path, status, COALESCE(content_type,''), initiated_at, expires_at, completed_at, updated_at FROM s3_multipart_uploads WHERE id = $1`, id).Scan(&item.ID, &item.OwnerUserID, &item.Bucket, &item.ObjectKey, &item.StagingPath, &item.Status, &item.ContentType, &item.InitiatedAt, &item.ExpiresAt, &completed, &item.UpdatedAt)
+	err := r.db.QueryRowContext(ctx, `SELECT id, owner_user_id, bucket, object_key, staging_path, status, COALESCE(content_type,''), initiated_at, expires_at, completed_at, updated_at FROM s3_multipart_uploads WHERE id = $1 AND storage_node_id=$2`, id, r.storageNode).Scan(&item.ID, &item.OwnerUserID, &item.Bucket, &item.ObjectKey, &item.StagingPath, &item.Status, &item.ContentType, &item.InitiatedAt, &item.ExpiresAt, &completed, &item.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, s3multipart.ErrNotFound
 	}
@@ -122,7 +125,7 @@ func (r *PostgresS3MultipartRepository) DeleteUpload(ctx context.Context, id str
 }
 
 func (r *PostgresS3MultipartRepository) ListExpiredUploads(ctx context.Context, now time.Time) ([]*s3multipart.Upload, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, owner_user_id, bucket, object_key, staging_path, status, COALESCE(content_type,''), initiated_at, expires_at, completed_at, updated_at FROM s3_multipart_uploads WHERE status = $1 AND expires_at <= $2 ORDER BY expires_at LIMIT 100`, s3multipart.StatusActive, now)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, owner_user_id, bucket, object_key, staging_path, status, COALESCE(content_type,''), initiated_at, expires_at, completed_at, updated_at FROM s3_multipart_uploads WHERE status = $1 AND expires_at <= $2 AND storage_node_id=$3 ORDER BY expires_at LIMIT 100`, s3multipart.StatusActive, now, r.storageNode)
 	if err != nil {
 		return nil, fmt.Errorf("list expired multipart uploads: %w", err)
 	}

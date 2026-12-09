@@ -30,6 +30,7 @@ node:
   id: ""
   role: "active" # active, standby 或 cluster（试点）
   advertise_url: "" # 当前节点对其他实例暴露的 internal 基地址，例如 http://127.0.0.1:6065
+  login_node_id: "" # cluster 登录节点 ID，Nginx 将 /api/v1/public/auth/ 固定转发到此节点
   forwarding_secret: "" # cluster 节点共用，建议通过 WEBDAV_NODE_FORWARDING_SECRET 提供
   replica_directory: "" # 可选，cluster 节点独立于 webdav.directory 的本地副本目录
   replica_interval: 10s

@@ -80,6 +80,19 @@ func (s *ChallengeStore) Get(address string) (*auth.Challenge, bool) {
 	return challenge, true
 }
 
+// Consume removes only the verified challenge. Concurrent verification or a
+// newer challenge for the same address invalidates the old attempt.
+func (s *ChallengeStore) Consume(challenge *auth.Challenge) bool {
+	key := strings.ToLower(challenge.Address)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.challenges[key] != challenge || challenge.IsExpired() {
+		return false
+	}
+	delete(s.challenges, key)
+	return true
+}
+
 // Delete 删除挑战
 func (s *ChallengeStore) Delete(address string) {
 	s.mu.Lock()

@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,6 +43,17 @@ func NewUploadSessionHandler(uploadService *service.UploadSessionService, logger
 	return &UploadSessionHandler{service: uploadService, logger: logger}
 }
 
+// Routing may inspect a small JSON command at ingress and forward the original
+// bytes. File data and upload parts are streamed without buffering.
+func decodeForwardableJSON(w http.ResponseWriter, r *http.Request, out any) error {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return json.Unmarshal(data, out)
+}
+
 func (h *UploadSessionHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		WriteErrorResponse(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
@@ -51,30 +64,27 @@ func (h *UploadSessionHandler) HandleCreate(w http.ResponseWriter, r *http.Reque
 		WriteErrorResponse(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 		return
 	}
-	var req struct {
-		Path         string `json:"path"`
-		ShareID      string `json:"shareId"`
-		ResourceID   string `json:"resourceId"`
-		Size         int64  `json:"size"`
-		ChunkSize    int64  `json:"chunkSize"`
-		FileName     string `json:"fileName"`
-		ContentType  string `json:"contentType"`
-		LastModified int64  `json:"lastModified"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req service.UploadSessionCreateInput
+	if middleware.HasStorageOwnerRouting(r.Context()) {
+		if err := decodeForwardableJSON(w, r, &req); err != nil {
+			WriteErrorResponse(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid request body")
+			return
+		}
+		owner, err := h.service.RoutingOwner(r.Context(), u, req)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		release, local := middleware.ServeStorageOwner(w, r, owner)
+		if !local {
+			return
+		}
+		defer release()
+	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		WriteErrorResponse(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid request body")
 		return
 	}
-	session, err := h.service.Create(r.Context(), u, service.UploadSessionCreateInput{
-		Path:         req.Path,
-		ShareID:      req.ShareID,
-		ResourceID:   req.ResourceID,
-		Size:         req.Size,
-		ChunkSize:    req.ChunkSize,
-		FileName:     req.FileName,
-		ContentType:  req.ContentType,
-		LastModified: req.LastModified,
-	})
+	session, err := h.service.Create(r.Context(), u, req)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -91,6 +101,23 @@ func (h *UploadSessionHandler) HandleItem(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := parts[0]
+	if middleware.HasStorageOwnerRouting(r.Context()) {
+		u, ok := middleware.GetUserFromContext(r.Context())
+		if !ok {
+			h.writeError(w, r, service.ErrUploadSessionForbidden)
+			return
+		}
+		owner, err := h.service.SessionRoutingOwner(u.ID, id)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		release, local := middleware.ServeStorageOwner(w, r, owner)
+		if !local {
+			return
+		}
+		defer release()
+	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
 		h.handleGet(w, r, id)

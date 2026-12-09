@@ -1107,7 +1107,13 @@ func (h *ShareUserHandler) HandleResourceCreateFolder(w http.ResponseWriter, r *
 		ResourceID string `json:"resourceId"`
 		Path       string `json:"path"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.ResourceID) == "" {
+	var decodeErr error
+	if middleware.HasStorageOwnerRouting(r.Context()) {
+		decodeErr = decodeForwardableJSON(w, r, &input)
+	} else {
+		decodeErr = json.NewDecoder(r.Body).Decode(&input)
+	}
+	if decodeErr != nil || strings.TrimSpace(input.ResourceID) == "" {
 		http.Error(w, "resourceId is required", http.StatusBadRequest)
 		return
 	}
@@ -1121,6 +1127,11 @@ func (h *ShareUserHandler) HandleResourceCreateFolder(w http.ResponseWriter, r *
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
+	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+	if !local {
+		return
+	}
+	defer release()
 	cfg := h.shareUserService.Config()
 	root := filepath.Clean(filepath.Join(cfg.WebDAV.Directory, owner.Directory, filepath.FromSlash(strings.TrimPrefix(resource.NormalizedPath, "/"))))
 	rel := normalizeRelPath(input.Path)

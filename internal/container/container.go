@@ -277,6 +277,9 @@ func (c *Container) initRepositories() error {
 	if err != nil {
 		return fmt.Errorf("failed to create postgres repository: %w", err)
 	}
+	if c.Config.Node.Role == "cluster" {
+		repo.SetNewUserStorageNode(c.Config.Node.ID)
+	}
 	c.UserRepository = repo
 
 	// 回收站仓储
@@ -291,7 +294,11 @@ func (c *Container) initRepositories() error {
 	// WebDAV 访问密钥仓储
 	c.WebDAVAccessKeyRepo = repository.NewPostgresWebDAVAccessKeyRepository(c.DB.DB)
 	c.ToolCredentialRepo = repository.NewPostgresToolCredentialRepository(c.DB.DB)
-	c.S3MultipartRepo = repository.NewPostgresS3MultipartRepository(c.DB.DB)
+	multipartRepo := repository.NewPostgresS3MultipartRepository(c.DB.DB)
+	if c.Config.Node.Role == "cluster" {
+		multipartRepo.SetStorageNode(c.Config.Node.ID)
+	}
+	c.S3MultipartRepo = multipartRepo
 	c.S3ObjectMetadataRepo = repository.NewPostgresS3ObjectMetadataRepository(c.DB.DB)
 	if c.Config.S3.Enabled {
 		secretBox, err := infraCrypto.NewSecretBoxBase64(c.Config.S3.CredentialMasterKey)
@@ -534,14 +541,14 @@ func (c *Container) initHandlers() error {
 		c.Web3Handler = handler.NewWeb3Handler(
 			c.Web3Auth,
 			c.UserRepository,
-			c.AssetSpaceManager,
+			c.authAssetSpaceManager(),
 			c.Logger,
 			c.Config.Web3.AutoCreateOnChallenge,
 		)
 		c.IdentityHandler = handler.NewIdentityHandler(
 			c.Web3Auth,
 			c.UserRepository,
-			c.AssetSpaceManager,
+			c.authAssetSpaceManager(),
 			c.Config.Identity,
 			c.Logger,
 		)
@@ -553,7 +560,7 @@ func (c *Container) initHandlers() error {
 	c.EmailAuthHandler = handler.NewEmailAuthHandler(
 		c.Web3Auth,
 		c.UserRepository,
-		c.AssetSpaceManager,
+		c.authAssetSpaceManager(),
 		emailStore,
 		emailSender,
 		c.Config.Email,
@@ -653,6 +660,9 @@ func (c *Container) initHTTP() error {
 		c.ToolCredentialHandler,
 		c.Logger,
 	)
+	if c.Config.S3.Enabled {
+		c.S3Server = s3.NewServer(c.Config.S3, c.S3CredentialResolver, c.ObjectService, c.UserRepository, c.MultipartService, c.Logger)
+	}
 	if c.Config.Node.Role == "cluster" {
 		lockConfig := c.Config.Database
 		// Local storage requests hold a row lock while their handlers use the main pool.
@@ -671,14 +681,17 @@ func (c *Container) initHTTP() error {
 			}
 			replicaHandler = c.StorageReplica.Handler()
 		}
-		c.Router.SetStorageOwnerRouter(middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger), replicaHandler)
+		ownerRouter := middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger)
+		c.Router.SetStorageOwnerRouter(ownerRouter, replicaHandler)
+		if c.S3Server != nil {
+			c.S3Server.SetStorageOwnerRouter(ownerRouter)
+			c.Router.SetForwardedS3(stdhttp.HandlerFunc(c.S3Server.ServeObjectRequest))
+		}
 	}
 
 	// 服务器
 	c.Server = http.NewServer(c.Config, c.Router, c.Logger)
-	if c.Config.S3.Enabled {
-		c.S3Server = s3.NewServer(c.Config.S3, c.S3CredentialResolver, c.ObjectService, c.UserRepository, c.MultipartService, c.Logger)
-	}
+
 	c.Logger.Info("http components initialized")
 
 	return nil

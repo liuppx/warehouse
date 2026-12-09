@@ -22,12 +22,13 @@ import (
 	"github.com/yeying-community/warehouse/internal/domain/s3multipart"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
 // Server is the independently bound S3 HTTP endpoint.
-// Object operations are added behind this boundary in the next stage.
 type Server struct {
+	owners     *middleware.StorageOwnerRouter
 	config     config.S3Config
 	httpServer *http.Server
 	logger     *zap.Logger
@@ -47,18 +48,11 @@ func (s *Server) Start() error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
-		credential, err := s.authenticate(req)
-		if err != nil {
-			s.writeError(w, http.StatusForbidden, "AccessDenied", err.Error())
-			return
-		}
-		if req.URL.Path == "/" || req.URL.Path == "" {
-			s.handleListBuckets(w, credential)
-			return
-		}
-		s.handleObject(w, req, credential)
-	})
+	var objects http.Handler = http.HandlerFunc(s.ServeObjectRequest)
+	if s.owners != nil {
+		objects = s.owners.HandleS3(objects)
+	}
+	mux.Handle("/", objects)
 
 	addr := fmt.Sprintf("%s:%d", s.config.Address, s.config.Port)
 	s.httpServer = &http.Server{
@@ -79,6 +73,29 @@ func (s *Server) Start() error {
 		return fmt.Errorf("failed to start s3 server: %w", err)
 	}
 	return nil
+}
+
+func (s *Server) SetStorageOwnerRouter(o *middleware.StorageOwnerRouter) { s.owners = o }
+
+func (s *Server) ServeObjectRequest(w http.ResponseWriter, req *http.Request) {
+	// Signature verification may wrap the body for chunk decoding. Forward
+	// the original wire representation and decode only on the owner.
+	local := req.Clone(req.Context())
+	credential, err := s.authenticate(local)
+	if err != nil {
+		s.writeError(w, http.StatusForbidden, "AccessDenied", err.Error())
+		return
+	}
+	if req.URL.Path == "/" || req.URL.Path == "" {
+		s.handleListBuckets(w, credential)
+		return
+	}
+	release, ok := middleware.ServeStorageOwner(w, req, credential.OwnerUserID)
+	if !ok {
+		return
+	}
+	defer release()
+	s.handleObject(w, local, credential)
 }
 
 type listAllMyBucketsResult struct {
@@ -135,6 +152,9 @@ func (s *Server) authenticate(req *http.Request) (*s3credential.Credential, erro
 	}
 	credential, err := s.resolver.Resolve(req.Context(), accessKeyID)
 	if err != nil {
+		return nil, err
+	}
+	if err := credential.Validate(time.Now()); err != nil {
 		return nil, err
 	}
 	verificationConfig := SignatureV4Config{
