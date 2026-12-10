@@ -2,12 +2,14 @@ package http
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/yeying-community/warehouse/internal/application/service"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 )
 
 func (r *Router) setupClusterStorage(mux *http.ServeMux) {
+	r.setupClusterCredentialRoutes(mux)
 	if r.storageReplica != nil {
 		mux.Handle(service.StorageReplicaPath, r.storageReplica)
 	}
@@ -55,6 +57,41 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)
 	mux.HandleFunc("/api/v1/public/share/", r.shareHandler.HandleAccess)
+}
+
+func (r *Router) setupClusterCredentialRoutes(mux *http.ServeMux) {
+	if r.webdavAccessKeyHandler != nil {
+		mux.Handle("/api/v1/public/webdav/access-keys/list", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleList)))
+		mux.Handle("/api/v1/public/webdav/access-keys/create", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleCreate)))
+		mux.Handle("/api/v1/public/webdav/access-keys/bind", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleBind)))
+		mux.Handle("/api/v1/public/webdav/access-keys/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleRevoke)))
+		mux.Handle("/api/v1/public/webdav/access-keys/delete", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleDelete)))
+	}
+
+	if r.toolCredentialHandler != nil {
+		mux.Handle("/api/v1/public/tools/credentials", r.createAuthenticatedHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.Method {
+			case http.MethodGet:
+				r.toolCredentialHandler.HandleList(w, req)
+			case http.MethodPost:
+				r.toolCredentialHandler.HandleCreate(w, req)
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		})))
+		mux.Handle("/api/v1/public/tools/credentials/", r.createAuthenticatedHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if strings.HasSuffix(req.URL.Path, "/rotate") {
+				r.toolCredentialHandler.HandleRotate(w, req)
+				return
+			}
+			r.toolCredentialHandler.HandleRevoke(w, req)
+		})))
+		mux.Handle("/api/v1/public/tools/audits", r.createAuthenticatedHandler(http.HandlerFunc(r.toolCredentialHandler.HandleAudit)))
+	}
 }
 
 func withCurrentStorageOwner(next http.HandlerFunc) http.HandlerFunc {
