@@ -79,10 +79,7 @@ func verifyRecoveryRecycle(stage string, items []*recycle.RecycleItem) ([]os.Dir
 		if size != item.Size && !(item.IsDir && item.Size == 0) {
 			return nil, 0, fmt.Errorf("recycle archive size differs for %q", item.Hash)
 		}
-		// Quota usage follows the persisted recycle item size. Recycled
-		// directories with Size == 0 still contain files, but their contents
-		// are not counted toward the user's stored used_space value.
-		total += item.Size
+		total += size
 	}
 	return entries, total, nil
 }
