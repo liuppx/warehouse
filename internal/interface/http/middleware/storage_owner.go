@@ -24,6 +24,9 @@ const (
 	storageForwardHeader          = "X-Warehouse-Storage-Forward"
 	storageForwardSignatureHeader = "X-Warehouse-Storage-Signature"
 	storageNodeStaleness          = 15 * time.Second
+	storageOwnerLockLogThreshold  = time.Second
+	storageOwnerLockLogInterval   = 30 * time.Second
+	storageOwnerHoldLogThreshold  = 5 * time.Second
 )
 
 type storageOwnerStore interface {
@@ -166,12 +169,48 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 			// stops a queued lock request.
 			pinCtx = r.Context()
 		}
+		lockStarted := time.Now()
+		stopLockWaitLog := o.watchOwnerLockWait(r, ownerID, write, assignment.NodeID, lockStarted)
 		release, err := o.owners.Pin(pinCtx, ownerID, assignment, write)
+		stopLockWaitLog()
+		lockWait := time.Since(lockStarted)
 		if err != nil {
+			o.logger.Warn("storage owner lock acquisition failed",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", ownerID),
+				zap.String("node_id", assignment.NodeID),
+				zap.String("method", r.Method),
+				zap.Bool("write", write),
+				zap.Duration("lock_wait", lockWait),
+				zap.Error(err))
 			o.unavailable(w, err)
 			return nil, false
 		}
-		return release, true
+		if lockWait >= storageOwnerLockLogThreshold {
+			o.logger.Info("storage owner lock acquired after waiting",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", ownerID),
+				zap.String("node_id", assignment.NodeID),
+				zap.String("method", r.Method),
+				zap.Bool("write", write),
+				zap.Duration("lock_wait", lockWait))
+		}
+		stopLockHoldLog := o.watchOwnerLockHold(r, ownerID, write, assignment.NodeID, lockWait, lockStarted)
+		return func() {
+			heldFor := time.Since(lockStarted)
+			stopLockHoldLog()
+			release()
+			if heldFor >= storageOwnerHoldLogThreshold {
+				o.logger.Info("storage owner lock released after long request",
+					zap.String("request_id", RequestID(r.Context())),
+					zap.String("owner_id", ownerID),
+					zap.String("node_id", assignment.NodeID),
+					zap.String("method", r.Method),
+					zap.Bool("write", write),
+					zap.Duration("lock_wait", lockWait),
+					zap.Duration("lock_held", heldFor-lockWait))
+			}
+		}, true
 	}
 	node, err := o.nodes.Get(ctx, assignment.NodeID)
 	if err == nil && (node == nil || node.Role != "cluster" || !node.Healthy(time.Now(), storageNodeStaleness)) {
@@ -190,7 +229,77 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 	return nil, false
 }
 
+func (o *StorageOwnerRouter) watchOwnerLockHold(r *http.Request, ownerID string, write bool, nodeID string, lockWait time.Duration, started time.Time) func() {
+	if !write || o.logger == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(storageOwnerHoldLogThreshold)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+		}
+
+		ticker := time.NewTicker(storageOwnerLockLogInterval)
+		defer ticker.Stop()
+		for {
+			o.logger.Warn("storage owner lock is still held",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", ownerID),
+				zap.String("node_id", nodeID),
+				zap.String("method", r.Method),
+				zap.Bool("write", write),
+				zap.Duration("lock_wait", lockWait),
+				zap.Duration("lock_held", time.Since(started)-lockWait))
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+func (o *StorageOwnerRouter) watchOwnerLockWait(r *http.Request, ownerID string, write bool, nodeID string, started time.Time) func() {
+	if !write || o.logger == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(storageOwnerLockLogThreshold)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+		}
+
+		ticker := time.NewTicker(storageOwnerLockLogInterval)
+		defer ticker.Stop()
+		for {
+			o.logger.Warn("storage owner lock is still waiting",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", ownerID),
+				zap.String("node_id", nodeID),
+				zap.String("method", r.Method),
+				zap.Bool("write", write),
+				zap.Duration("lock_wait", time.Since(started)))
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, target *url.URL, hop storageForward) {
+	forwardStarted := time.Now()
 	if strings.HasPrefix(r.URL.Path, o.davPrefix) || (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/public/uploads/sessions/")) {
 		// WebDAV handlers clear these deadlines on the owner. Apply the same
 		// behavior on the ingress node while it streams the request and response.
@@ -219,10 +328,27 @@ func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, tar
 			req.Out.Header.Set(storageForwardSignatureHeader, base64.RawURLEncoding.EncodeToString(o.sign(req.Out, wire)))
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			o.logger.Warn("storage owner forwarding failed",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", hop.Owner),
+				zap.String("source_node_id", hop.Source),
+				zap.String("target_node_id", hop.Target),
+				zap.String("method", r.Method),
+				zap.Duration("forward_duration", time.Since(forwardStarted)),
+				zap.Error(err))
 			o.unavailable(w, err)
 		},
 	}
 	proxy.ServeHTTP(w, r)
+	if duration := time.Since(forwardStarted); duration >= storageOwnerHoldLogThreshold {
+		o.logger.Info("storage owner forwarding completed",
+			zap.String("request_id", RequestID(r.Context())),
+			zap.String("owner_id", hop.Owner),
+			zap.String("source_node_id", hop.Source),
+			zap.String("target_node_id", hop.Target),
+			zap.String("method", r.Method),
+			zap.Duration("forward_duration", duration))
+	}
 }
 
 func (o *StorageOwnerRouter) sign(r *http.Request, wire string) []byte {
