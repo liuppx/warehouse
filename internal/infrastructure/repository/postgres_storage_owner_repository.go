@@ -120,15 +120,15 @@ func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, own
 
 // Pin holds the current assignment until the local request finishes.
 func (r *PostgresStorageOwnerRepository) Pin(ctx context.Context, ownerID string, expected StorageOwnerAssignment, write bool) (func(), error) {
-	return r.pin(ctx, ownerID, expected, write, write)
+	return r.pin(ctx, ownerID, expected, write, write, !write)
 }
 
 // PinSnapshot excludes even directory initialization by WebDAV read requests.
 func (r *PostgresStorageOwnerRepository) PinSnapshot(ctx context.Context, ownerID string, expected StorageOwnerAssignment) (func(), error) {
-	return r.pin(ctx, ownerID, expected, true, false)
+	return r.pin(ctx, ownerID, expected, true, false, true)
 }
 
-func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string, expected StorageOwnerAssignment, exclusive, write bool) (func(), error) {
+func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string, expected StorageOwnerAssignment, exclusive, write, nowait bool) (func(), error) {
 	conn, err := r.lockDB.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -148,7 +148,10 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 	// whose NO KEY UPDATE lock protects snapshot consistency.
 	lock := ` FOR KEY SHARE OF owners NOWAIT`
 	if exclusive {
-		lock = ` FOR NO KEY UPDATE OF owners NOWAIT`
+		lock = ` FOR NO KEY UPDATE OF owners`
+		if nowait {
+			lock += ` NOWAIT`
+		}
 	}
 	var current StorageOwnerAssignment
 	err = tx.QueryRowContext(ctx, storageOwnerQuery+lock, ownerID).

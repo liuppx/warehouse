@@ -159,7 +159,14 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 	}
 	if assignment.NodeID == o.cfg.ID {
 		write := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != "PROPFIND"
-		release, err := o.owners.Pin(ctx, ownerID, assignment, write)
+		pinCtx := ctx
+		if write {
+			// Writes wait for an in-progress snapshot or writer to release the
+			// owner row. Use the request context so client cancellation still
+			// stops a queued lock request.
+			pinCtx = r.Context()
+		}
+		release, err := o.owners.Pin(pinCtx, ownerID, assignment, write)
 		if err != nil {
 			o.unavailable(w, err)
 			return nil, false
