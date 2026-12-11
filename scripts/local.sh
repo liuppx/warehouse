@@ -52,14 +52,14 @@ render_config() {
 
   case "$role" in
     active)
-      node_id="warehouse-active"
+      node_id="warehouse-node-0001"
       node_role="active"
       port="${ACTIVE_PORT}"
       advertise_url="http://127.0.0.1:${ACTIVE_PORT}"
       data_dir="${TMP_DIR}/active/data"
       ;;
     standby)
-      node_id="warehouse-standby"
+      node_id="warehouse-node-0002"
       node_role="standby"
       port="${STANDBY_PORT}"
       advertise_url="http://127.0.0.1:${STANDBY_PORT}"
