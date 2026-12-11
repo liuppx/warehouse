@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -332,8 +333,8 @@ func (r *PostgresUserRepository) Save(ctx context.Context, u *user.User) error {
 	}
 
 	if !exists && r.newUserNode != "" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_storage_owners (owner_user_id, node_id, directory) VALUES ($1,$2,$3)`, u.ID, r.newUserNode, u.Directory); err != nil {
-			return fmt.Errorf("assign new user storage: %w", err)
+		if err := r.assignNewUserStorage(ctx, tx, u); err != nil {
+			return err
 		}
 	}
 	// 删除旧规则
@@ -360,6 +361,35 @@ func (r *PostgresUserRepository) Save(ctx context.Context, u *user.User) error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
+	return nil
+}
+
+func (r *PostgresUserRepository) assignNewUserStorage(ctx context.Context, tx *sql.Tx, u *user.User) error {
+	const query = `
+		INSERT INTO cluster_storage_owners (owner_user_id, node_id, directory, replica_node_id)
+		SELECT $1, $2, $3, nodes.node_id
+		FROM cluster_nodes AS nodes
+		WHERE nodes.role = 'cluster'
+		  AND nodes.node_id <> $2
+		  AND nodes.last_heartbeat_at >= TIMEZONE('UTC', NOW()) - INTERVAL '15 seconds'
+		ORDER BY (
+			SELECT COUNT(*)
+			FROM cluster_storage_owners AS owners
+			WHERE owners.replica_node_id = nodes.node_id
+		), nodes.node_id
+		LIMIT 1
+	`
+	result, err := tx.ExecContext(ctx, query, u.ID, r.newUserNode, u.Directory)
+	if err != nil {
+		return fmt.Errorf("assign new user storage and replica: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify new user storage assignment: %w", err)
+	}
+	if inserted != 1 {
+		return errors.New("cannot create user storage without a healthy replica node")
+	}
 	return nil
 }
 
