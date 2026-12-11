@@ -15,7 +15,7 @@ func TestPostgresStorageOwnerRepositoryPinUsesLockForRequestType(t *testing.T) {
 		lock  string
 	}{
 		{name: "read permits concurrent writes", lock: " FOR KEY SHARE OF owners NOWAIT"},
-		{name: "write excludes other writes", write: true, lock: " FOR NO KEY UPDATE OF owners NOWAIT"},
+		{name: "write waits for exclusive owner access", write: true, lock: " FOR NO KEY UPDATE OF owners"},
 	}
 
 	for _, test := range tests {
