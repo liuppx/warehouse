@@ -143,7 +143,10 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 		_ = tx.Rollback()
 		_ = conn.Close()
 	}
-	lock := ` FOR SHARE OF owners NOWAIT`
+	// Readers only need to prevent a promotion from moving this owner while
+	// the request is in flight. KEY SHARE is compatible with ordinary writes,
+	// whose NO KEY UPDATE lock protects snapshot consistency.
+	lock := ` FOR KEY SHARE OF owners NOWAIT`
 	if exclusive {
 		lock = ` FOR NO KEY UPDATE OF owners NOWAIT`
 	}
