@@ -2,10 +2,10 @@
 import { ref, onMounted, onBeforeUnmount, computed, watch, defineAsyncComponent } from 'vue'
 import { storeToRefs } from 'pinia'
 import QRCode from 'qrcode'
-import { ArrowLeft, ArrowRight, ArrowUp, Delete, Expand, Fold, Folder, FolderAdd, FolderOpened, Grid, Refresh, Upload, DocumentCopy, Share, Search, MoreFilled, Notebook, User, Lock, Unlock, Wallet } from '@element-plus/icons-vue'
+import { ArrowRight, ArrowUp, Delete, Expand, Fold, Folder, FolderAdd, FolderOpened, Grid, Refresh, Upload, DocumentCopy, Share, Search, MoreFilled, Notebook, User, Lock, Unlock, Wallet } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { getSupportedCipherSuites, type CipherSuiteInfo } from '@yeying-community/web3-bs'
-import { quotaApi, userApi, recycleApi, shareApi, directShareApi, assetsApi, webdavAccessKeyApi, s3CredentialApi, warehouseToolCredentialApi, adminUserApi, type RecycleItem, type ShareItem, type DirectShareItem, type ReceivedSharedResource, type AssetSpaceInfo, type ShareExpiryUnit, type ShareMode, type AccessKeyPermission, type WebDAVAccessKeyItem, type CreateWebDAVAccessKeyResult, type S3CredentialItem, type CreateS3CredentialResult, type WarehouseToolCredentialItem, type WarehouseToolAuditItem, type AdminUserItem, type GroupMember } from '@/api'
+import { quotaApi, userApi, recycleApi, shareApi, directShareApi, assetsApi, webdavAccessKeyApi, s3CredentialApi, warehouseToolCredentialApi, adminUserApi, type RecycleItem, type RecycleDirectoryEntry, type ShareItem, type DirectShareItem, type ReceivedSharedResource, type AssetSpaceInfo, type ShareExpiryUnit, type ShareMode, type AccessKeyPermission, type WebDAVAccessKeyItem, type CreateWebDAVAccessKeyResult, type S3CredentialItem, type CreateS3CredentialResult, type WarehouseToolCredentialItem, type WarehouseToolAuditItem, type AdminUserItem, type GroupMember } from '@/api'
 import { AUTH_CHANGED_EVENT, isLoggedIn, getUsername, getWalletName, getCurrentAccount, getUserPermissions, getUserCreatedAt, loginWithWallet, focusPendingWalletApproval, createIdentityLoginSession, pollIdentityLoginStatus, watchWalletProvider } from '@/plugins/auth'
 import { decryptBlobContent, encryptFileContent, encryptTextContent } from '@/utils/crypto'
 import {
@@ -78,7 +78,9 @@ let stopWalletProviderWatch: (() => void) | null = null
 
 // 回收站相关状态
 const showRecycle = ref(false)
-const recycleList = ref<RecycleItem[]>([])
+const recycleList = ref<(RecycleItem | RecycleDirectoryEntry)[]>([])
+const recycleRootList = ref<RecycleItem | null>(null)
+const recycleBrowsePath = ref('')
 const recycleLoading = ref(false)
 const recycleClearing = ref(false)
 const recyclePage = ref(1)
@@ -814,6 +816,17 @@ const sharedBreadcrumbItems = computed(() => {
 })
 const sortedFileList = computed(() => [...fileList.value].sort(compareItemsByModifiedDesc))
 const sortedRecycleList = computed(() => [...recycleList.value].sort(compareItemsByDeletedAtDesc))
+const recycleBreadcrumbs = computed(() => {
+  const root = recycleRootList.value
+  if (!root) return []
+  const crumbs = [{ label: root.name, path: '' }]
+  let path = ''
+  for (const segment of recycleBrowsePath.value.split('/').filter(Boolean)) {
+    path = path ? `${path}/${segment}` : segment
+    crumbs.push({ label: segment, path })
+  }
+  return crumbs
+})
 const sortedSharedWithMeList = computed(() => [...sharedWithMeList.value].sort(compareItemsByCreatedAtDesc))
 const sortedSharedEntries = computed(() => [...sharedEntries.value].sort(compareItemsByModifiedDesc))
 const selectedFileCount = computed(() => selectedFileRows.value.length)
@@ -2975,6 +2988,17 @@ function previewAdjacentImage(direction: 'prev' | 'next') {
 function handleRowClick(row: FileItem | RecycleItem | ShareItem | DirectShareItem | ReceivedSharedResource) {
   if (showQuotaManage.value || showGroupView.value) return
   if (showRecycle.value) {
+    if (recycleRootList.value && !row.isDir) return
+    if (row.isDir) {
+      if (!recycleRootList.value) {
+        recycleRootList.value = row as RecycleItem
+        recycleBrowsePath.value = ''
+      } else {
+        recycleBrowsePath.value = row.path
+      }
+      void fetchRecycleDirectory()
+      return
+    }
     openDetailDrawer('recycle', row as RecycleItem)
     return
   }
@@ -4811,6 +4835,8 @@ async function deleteSharedItem(item: FileItem) {
 // 获取回收站列表
 async function fetchRecycle() {
   recycleLoading.value = true
+  recycleRootList.value = null
+  recycleBrowsePath.value = ''
   try {
     const data = await recycleApi.list({
       page: recyclePage.value,
@@ -4828,10 +4854,42 @@ async function fetchRecycle() {
   }
 }
 
+async function fetchRecycleDirectory() {
+  if (!recycleRootList.value) return
+  recycleLoading.value = true
+  try {
+    const data = await recycleApi.directory(recycleRootList.value.hash, recycleBrowsePath.value)
+    recycleList.value = Array.isArray(data.items) ? data.items : []
+    recycleTotal.value = recycleList.value.length
+  } catch (error) {
+    console.error('获取回收站目录失败:', error)
+    recycleList.value = []
+    recycleTotal.value = 0
+  } finally {
+    recycleLoading.value = false
+  }
+}
+
+function backRecycleRoot() {
+  if (recycleRootList.value) {
+    recycleRootList.value = null
+    recycleBrowsePath.value = ''
+    recyclePage.value = 1
+    void fetchRecycle()
+  }
+}
+
+function navigateRecyclePath(path: string) {
+  recycleBrowsePath.value = path
+  void fetchRecycleDirectory()
+}
+
 // 进入回收站
 function enterRecycle() {
   detailDrawerVisible.value = false
   recyclePage.value = 1
+  recycleRootList.value = null
+  recycleBrowsePath.value = ''
   showRecycle.value = true
   showShare.value = false
   showSharedWithMe.value = false
@@ -6254,7 +6312,23 @@ onBeforeUnmount(() => {
                 </div>
               </template>
               <template v-else-if="showRecycle">
-                <el-button :icon="ArrowLeft" @click="backToFiles">返回资产</el-button>
+                <div class="breadcrumb">
+                  <el-breadcrumb separator="/">
+                    <el-breadcrumb-item>
+                      <button class="breadcrumb-link" type="button" @click="backRecycleRoot">回收站</button>
+                    </el-breadcrumb-item>
+                    <el-breadcrumb-item v-if="recycleRootList">
+                      <button class="breadcrumb-link" type="button" @click="navigateRecyclePath('')">
+                        {{ recycleRootList.name }}
+                      </button>
+                    </el-breadcrumb-item>
+                    <el-breadcrumb-item v-for="crumb in recycleBreadcrumbs.slice(1)" :key="crumb.path">
+                      <button class="breadcrumb-link" type="button" @click="navigateRecyclePath(crumb.path)">
+                        {{ crumb.label }}
+                      </button>
+                    </el-breadcrumb-item>
+                  </el-breadcrumb>
+                </div>
               </template>
               <template v-else-if="!showSharedWithMe">
                 <el-tooltip content="返回上级" placement="top">
@@ -6273,8 +6347,7 @@ onBeforeUnmount(() => {
               </template>
                 <template v-if="showRecycle">
                   <div class="section-title-row">
-                    <span class="section-title">回收站</span>
-                    <span class="section-subtitle">已删除资产可在此恢复或彻底清理</span>
+                    <span class="section-subtitle">{{ recycleRootList ? '已删除目录中的内容' : '已删除资产可在此恢复或彻底清理' }}</span>
                   </div>
                 </template>
                 <template v-else-if="showShare">
@@ -6953,6 +7026,7 @@ onBeforeUnmount(() => {
                 <RecycleTableView
                   :is-mobile="isMobileViewport"
                   :rows="filteredRecycleList"
+                  :in-directory="!!recycleRootList"
                   :loading="recycleLoading && !manualRefresh"
                   :on-row-click="handleRowClick"
                   :format-recycle-full-path="formatRecycleFullPath"

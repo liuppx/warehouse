@@ -232,6 +232,7 @@ export const assetsApi = {
 
 // 回收站项目类型
 export type RecycleItem = OpenAPISchema<'RecycleItem'>
+export type RecycleDirectoryEntry = { name: string; path: string; size: number; isDir: boolean }
 
 // 回收站 API
 export const recycleApi = {
@@ -248,6 +249,12 @@ export const recycleApi = {
       page: number
       pageSize: number
     }>(`/api/v1/public/webdav/recycle/list${suffix}`)
+  },
+
+  directory(hash: string, path = '') {
+    const query = new URLSearchParams({ hash })
+    if (path) query.set('path', path)
+    return request<{ items: RecycleDirectoryEntry[] }>(`/api/v1/public/webdav/recycle/directory?${query.toString()}`)
   },
 
   // 恢复文件到原始目录
