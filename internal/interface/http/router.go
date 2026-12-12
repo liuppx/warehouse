@@ -142,7 +142,7 @@ func (r *Router) Setup() http.Handler {
 	mux.HandleFunc("/api/v1/public/health/heartbeat", r.healthHandler.Handle)
 	mux.HandleFunc("/api/v1/public/health/readiness", r.healthHandler.HandleReadiness)
 	r.setupS3Credentials(mux)
-	if r.storageOwners == nil || r.config.Node.ID == r.config.Node.LoginNodeID {
+	if r.shouldSetupLoginRoutes() {
 		r.setupLogin(mux)
 	}
 	if r.storageOwners != nil {
@@ -289,6 +289,10 @@ func (r *Router) Setup() http.Handler {
 	handler := r.applyMiddlewares(mux)
 
 	return handler
+}
+
+func (r *Router) shouldSetupLoginRoutes() bool {
+	return r.storageOwners == nil || r.config.Redis.URL != "" || r.config.Node.ID == r.config.Node.LoginNodeID
 }
 
 // createAuthenticatedHandler 创建需要认证的处理器

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v3"
 )
@@ -307,6 +308,9 @@ func parseEnvBool(value string) bool {
 // validate 验证配置
 func (l *Loader) validate(config *Config) error {
 	l.normalizeAdminAddresses(config)
+	if err := validateSharedLoginState(config); err != nil {
+		return err
+	}
 
 	if err := l.validateServer(config); err != nil {
 		return fmt.Errorf("server config: %w", err)
@@ -337,6 +341,25 @@ func (l *Loader) validate(config *Config) error {
 	}
 	if err := l.validateDatabase(config); err != nil {
 		return fmt.Errorf("database config: %w", err)
+	}
+	return nil
+}
+
+func validateSharedLoginState(config *Config) error {
+	config.Redis.URL = strings.TrimSpace(config.Redis.URL)
+	if config.Redis.URL == "" {
+		return nil
+	}
+	u, err := url.Parse(config.Redis.URL)
+	if err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" {
+		return errors.New("redis.url must be a redis:// or rediss:// URL")
+	}
+	if _, err := redis.ParseURL(config.Redis.URL); err != nil {
+		return errors.New("redis.url is invalid")
+	}
+	config.Redis.KeyPrefix = strings.TrimSpace(config.Redis.KeyPrefix)
+	if config.Redis.KeyPrefix == "" {
+		return errors.New("redis.key_prefix is required when shared login state is configured")
 	}
 	return nil
 }

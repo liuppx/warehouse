@@ -12,6 +12,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
@@ -275,14 +276,14 @@ func (a *Web3Authenticator) CanHandle(credentials interface{}) bool {
 }
 
 // CreateChallenge 创建挑战
-func (a *Web3Authenticator) CreateChallenge(address string) (*auth.Challenge, error) {
+func (a *Web3Authenticator) CreateChallenge(ctx context.Context, address string) (*auth.Challenge, error) {
 	// 验证地址格式
 	if !a.ethSigner.IsValidAddress(address) {
 		return nil, fmt.Errorf("invalid ethereum address")
 	}
 
 	// 创建挑战（5分钟有效期）
-	challenge, err := a.challengeStore.Create(address, 5*time.Minute)
+	challenge, err := a.challengeStore.Create(ctx, address, 5*time.Minute)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create challenge: %w", err)
 	}
@@ -302,8 +303,11 @@ func (a *Web3Authenticator) VerifySignature(ctx context.Context, address, signat
 	}
 
 	// 获取挑战
-	challenge, ok := a.challengeStore.Get(address)
-	if !ok {
+	challenge, err := a.challengeStore.Get(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	if challenge == nil {
 		a.logger.Warn("challenge not found or expired",
 			zap.String("address", address))
 		return nil, auth.ErrChallengeExpired
@@ -318,7 +322,11 @@ func (a *Web3Authenticator) VerifySignature(ctx context.Context, address, signat
 	}
 
 	// 删除已使用的挑战
-	if !a.challengeStore.Consume(challenge) {
+	consumed, err := a.challengeStore.Consume(ctx, challenge)
+	if err != nil {
+		return nil, err
+	}
+	if !consumed {
 		return nil, auth.ErrChallengeExpired
 	}
 
@@ -388,9 +396,9 @@ func (a *Web3Authenticator) GetJWTManager() *JWTManager {
 	return a.jwtManager
 }
 
-// GetChallengeStore 获取挑战存储（用于 Web3 Handler）
-func (a *Web3Authenticator) GetChallengeStore() *ChallengeStore {
-	return a.challengeStore
+// SetSharedLoginState selects the shared challenge backend at startup.
+func (a *Web3Authenticator) SetSharedLoginState(state *loginstate.Redis) {
+	a.challengeStore.shared = state
 }
 
 // GetEthereumSigner 获取以太坊签名器

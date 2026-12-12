@@ -7,6 +7,55 @@ import (
 	"time"
 )
 
+func TestValidateSharedLoginStateURL(t *testing.T) {
+	for _, url := range []string{"redis://127.0.0.1:6379/0", "rediss://redis.example/0"} {
+		t.Run(url, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Redis.URL = url
+			if err := validateSharedLoginState(cfg); err != nil {
+				t.Fatalf("expected Redis URL to be accepted, got %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateSharedLoginStateRejectsInvalidURL(t *testing.T) {
+	for _, url := range []string{"postgres://127.0.0.1/warehouse", "redis://", "redis://127.0.0.1/not-a-database"} {
+		t.Run(url, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Redis.URL = url
+			if err := validateSharedLoginState(cfg); err == nil {
+				t.Fatal("expected invalid Redis URL to be rejected")
+			}
+		})
+	}
+}
+
+func TestValidateSharedLoginStateRequiresKeyPrefix(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Redis.URL = "redis://127.0.0.1:6379/0"
+	cfg.Redis.KeyPrefix = " "
+	if err := validateSharedLoginState(cfg); err == nil {
+		t.Fatal("expected shared login state to require a key prefix")
+	}
+}
+
+func TestLoadSharedLoginStateFromYAML(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	configData := []byte("redis:\n  url: rediss://warehouse:secret@redis.example:6380/2\n  key_prefix: warehouse:test\n")
+	if err := os.WriteFile(configPath, configData, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	if err := NewLoader().LoadFromFile(configPath, cfg); err != nil {
+		t.Fatalf("failed to load Redis URL from YAML: %v", err)
+	}
+	if cfg.Redis.URL != "rediss://warehouse:secret@redis.example:6380/2" {
+		t.Fatal("Redis URL was not loaded from YAML")
+	}
+}
+
 func TestValidateWebDAVAutoCreateDirectory(t *testing.T) {
 	loader := NewLoader()
 	root := t.TempDir()

@@ -12,6 +12,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/application/service"
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/shareuser"
+	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
@@ -101,6 +102,7 @@ func (h *UploadSessionHandler) HandleItem(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := parts[0]
+	var guard func() (func(), bool)
 	if middleware.HasStorageOwnerRouting(r.Context()) {
 		u, ok := middleware.GetUserFromContext(r.Context())
 		if !ok {
@@ -112,11 +114,11 @@ func (h *UploadSessionHandler) HandleItem(w http.ResponseWriter, r *http.Request
 			h.writeError(w, r, err)
 			return
 		}
-		release, local := middleware.ServeStorageOwner(w, r, owner)
+		var local bool
+		guard, local = middleware.RouteStorageOwner(w, r, owner)
 		if !local {
 			return
 		}
-		defer release()
 	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
@@ -124,7 +126,7 @@ func (h *UploadSessionHandler) HandleItem(w http.ResponseWriter, r *http.Request
 	case len(parts) == 1 && r.Method == http.MethodDelete:
 		h.handleAbort(w, r, id)
 	case len(parts) == 2 && parts[1] == "complete" && r.Method == http.MethodPost:
-		h.handleComplete(w, r, id)
+		h.handleComplete(w, r, id, guard)
 	case len(parts) == 3 && parts[1] == "parts" && r.Method == http.MethodPut:
 		partNumber, err := strconv.Atoi(parts[2])
 		if err != nil || partNumber < 1 {
@@ -174,13 +176,26 @@ func (h *UploadSessionHandler) handleUploadPart(w http.ResponseWriter, r *http.R
 	})
 }
 
-func (h *UploadSessionHandler) handleComplete(w http.ResponseWriter, r *http.Request, id string) {
+func (h *UploadSessionHandler) handleComplete(w http.ResponseWriter, r *http.Request, id string, guard func() (func(), bool)) {
 	u, ok := middleware.GetUserFromContext(r.Context())
 	if !ok {
 		WriteErrorResponse(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 		return
 	}
-	session, err := h.service.Complete(r.Context(), u, id)
+	var pin func() (func(), error)
+	if guard != nil {
+		pin = func() (func(), error) {
+			release, ok := guard()
+			if !ok {
+				return nil, repository.ErrStorageOwnerUnavailable
+			}
+			return release, nil
+		}
+	}
+	session, err := h.service.CompleteWithGuard(r.Context(), u, id, pin)
+	if errors.Is(err, repository.ErrStorageOwnerUnavailable) {
+		return // The owner router has sent the retryable response.
+	}
 	if err != nil {
 		h.writeError(w, r, err)
 		return

@@ -15,6 +15,7 @@ import (
 	infraAuth "github.com/yeying-community/warehouse/internal/infrastructure/auth"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/infrastructure/email"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"go.uber.org/zap"
 )
 
@@ -77,7 +78,11 @@ func (h *EmailAuthHandler) HandleSendCode(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	code, expiresAt, retryAfter, err := h.store.Create(emailAddr, h.config.CodeLength, h.config.CodeTTL, h.config.SendInterval)
+	code, expiresAt, retryAfter, err := h.store.Create(r.Context(), emailAddr, h.config.CodeLength, h.config.CodeTTL, h.config.SendInterval)
+	if errors.Is(err, loginstate.ErrUnavailable) {
+		h.sendError(w, http.StatusServiceUnavailable, "LOGIN_STATE_UNAVAILABLE", "Login temporarily unavailable")
+		return
+	}
 	if err != nil {
 		if errors.Is(err, infraAuth.ErrEmailCodeTooFrequent) {
 			h.sendSDKResponse(w, http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests", map[string]any{
@@ -92,7 +97,9 @@ func (h *EmailAuthHandler) HandleSendCode(w http.ResponseWriter, r *http.Request
 
 	if err := h.sender.SendCode(emailAddr, code, h.config.CodeTTL); err != nil {
 		h.logger.Error("failed to send email code", zap.Error(err))
-		h.store.Delete(emailAddr)
+		if err := h.store.Cancel(r.Context(), emailAddr, code, expiresAt); err != nil {
+			h.logger.Warn("failed to clear unsent email code", zap.Error(err))
+		}
 		h.sendError(w, http.StatusInternalServerError, "SEND_FAILED", "Failed to send code")
 		return
 	}
@@ -133,7 +140,12 @@ func (h *EmailAuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ok := h.store.Verify(emailAddr, req.Code); !ok {
+	ok, err := h.store.Verify(r.Context(), emailAddr, req.Code)
+	if err != nil {
+		h.sendError(w, http.StatusServiceUnavailable, "LOGIN_STATE_UNAVAILABLE", "Login temporarily unavailable")
+		return
+	}
+	if !ok {
 		h.sendError(w, http.StatusUnauthorized, "INVALID_CODE", "Invalid or expired code")
 		return
 	}

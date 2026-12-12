@@ -22,6 +22,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	infraAuth "github.com/yeying-community/warehouse/internal/infrastructure/auth"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"go.uber.org/zap"
 )
 
@@ -52,49 +53,92 @@ type identitySession struct {
 type identitySessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]identitySession
+	shared   *loginstate.Redis
 }
 
 func newIdentitySessionStore() *identitySessionStore {
 	return &identitySessionStore{sessions: make(map[string]identitySession)}
 }
 
-func (s *identitySessionStore) Put(id string, session identitySession) {
+func (s *identitySessionStore) Put(ctx context.Context, id string, session identitySession) error {
+	if s.shared != nil {
+		value, err := json.Marshal(session)
+		if err != nil {
+			return err
+		}
+		return s.shared.Set(ctx, "identity", id, string(value), time.Until(session.ExpiresAt))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions[id] = session
+	return nil
 }
 
-func (s *identitySessionStore) Get(id string, now time.Time) (identitySession, bool) {
+func (s *identitySessionStore) Get(ctx context.Context, id string) (identitySession, error) {
+	if s.shared != nil {
+		value, err := s.shared.Get(ctx, "identity", id)
+		if err != nil || value == "" {
+			return identitySession{}, err
+		}
+		var session identitySession
+		if err := json.Unmarshal([]byte(value), &session); err != nil {
+			return identitySession{}, loginstate.ErrUnavailable
+		}
+		if !time.Now().Before(session.ExpiresAt) {
+			return identitySession{}, nil
+		}
+		return session, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session, ok := s.sessions[id]
-	if !ok {
-		return identitySession{}, false
-	}
-	if now.After(session.ExpiresAt) {
+	session := s.sessions[id]
+	if !time.Now().Before(session.ExpiresAt) {
 		delete(s.sessions, id)
-		return identitySession{}, false
+		return identitySession{}, nil
 	}
-	return session, true
+	return session, nil
 }
 
-func (s *identitySessionStore) Update(id string, now time.Time, fn func(*identitySession)) bool {
+// Replace changes only the session version that was read. A nil next value
+// consumes that version, including when requests are handled by different nodes.
+func (s *identitySessionStore) Replace(ctx context.Context, id string, previous identitySession, next *identitySession) (bool, error) {
+	if s.shared != nil {
+		value, err := json.Marshal(previous)
+		if err != nil {
+			return false, err
+		}
+		var replacement string
+		if next != nil {
+			data, err := json.Marshal(next)
+			if err != nil {
+				return false, err
+			}
+			replacement = string(data)
+		}
+		return s.shared.CompareAndSwap(ctx, "identity", id, string(value), replacement)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	session, ok := s.sessions[id]
-	if !ok || now.After(session.ExpiresAt) {
+	current, ok := s.sessions[id]
+	if !ok || !time.Now().Before(current.ExpiresAt) ||
+		current.RequestID != previous.RequestID || current.Status != previous.Status ||
+		current.AuthorizationCode != previous.AuthorizationCode {
+		return false, nil
+	}
+	if next == nil {
 		delete(s.sessions, id)
-		return false
+	} else {
+		s.sessions[id] = *next
 	}
-	fn(&session)
-	s.sessions[id] = session
-	return true
+	return true, nil
 }
 
-func (s *identitySessionStore) Delete(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.sessions, id)
+func (h *IdentityHandler) SetSharedLoginState(state *loginstate.Redis) {
+	h.sessions.shared = state
+}
+
+func (h *IdentityHandler) loginStateUnavailable(w http.ResponseWriter) {
+	h.sendError(w, http.StatusServiceUnavailable, "LOGIN_STATE_UNAVAILABLE", "Login temporarily unavailable")
 }
 
 func NewIdentityHandler(
@@ -136,7 +180,7 @@ func (h *IdentityHandler) HandleIdentityLoginSession(w http.ResponseWriter, r *h
 		return
 	}
 	expiresAt := time.Now().Add(h.sessionTTL())
-	h.sessions.Put(sessionID, identitySession{
+	if err := h.sessions.Put(r.Context(), sessionID, identitySession{
 		RequestID: sessionID,
 		AppID:     h.config.ClientID,
 		Audience:  audience,
@@ -145,7 +189,10 @@ func (h *IdentityHandler) HandleIdentityLoginSession(w http.ResponseWriter, r *h
 		Status:    "pending",
 		CreatedAt: time.Now(),
 		ExpiresAt: expiresAt,
-	})
+	}); err != nil {
+		h.loginStateUnavailable(w)
+		return
+	}
 	h.sendSDKSuccess(w, map[string]any{
 		"session_id": sessionID, "request_id": sessionID, "audience": audience, "nonce": nonce,
 		"scopes": requestedScopes, "issuerEndpoint": h.config.NodeURL, "expires_at": expiresAt.Format(time.RFC3339),
@@ -176,19 +223,30 @@ func (h *IdentityHandler) HandleIdentityLoginVerify(w http.ResponseWriter, r *ht
 		h.sendErrorWithData(w, http.StatusBadRequest, "IDENTITY_PRESENTATION_REQUIRED", "Wallet Identity presentation is required", map[string]string{"code": "identity_presentation_required"})
 		return
 	}
-	session, ok := h.sessions.Get(strings.TrimSpace(req.SessionID), time.Now())
-	if !ok {
+	sessionID := strings.TrimSpace(req.SessionID)
+	session, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		h.loginStateUnavailable(w)
+		return
+	}
+	if session.Nonce == "" {
 		h.sendErrorWithData(w, http.StatusGone, "WALLET_IDENTITY_SESSION_INVALID", "Wallet Identity login session expired", map[string]string{"code": "wallet_identity_session_invalid"})
 		return
 	}
 	data, err := h.verifyIdentityPresentation(req.Presentation, session, req.Address)
 	if err != nil {
-		h.sessions.Delete(req.SessionID)
+		if _, stateErr := h.sessions.Replace(r.Context(), sessionID, session, nil); stateErr != nil {
+			h.loginStateUnavailable(w)
+			return
+		}
 		h.logger.Warn("wallet identity local verification failed", zap.Error(err))
 		h.sendErrorWithData(w, http.StatusBadRequest, "WALLET_IDENTITY_VERIFY_INVALID", "Wallet Identity presentation is invalid", map[string]string{"code": err.Error()})
 		return
 	}
-	h.completeIdentityLogin(w, r, req.SessionID, data)
+	if !h.consumeSession(w, r, sessionID, session) {
+		return
+	}
+	h.completeIdentityLogin(w, r, data)
 }
 
 func (h *IdentityHandler) HandleSession(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +296,7 @@ func (h *IdentityHandler) HandleSession(w http.ResponseWriter, r *http.Request) 
 	}
 	now := time.Now()
 	expiresAt := now.Add(h.sessionTTL())
-	h.sessions.Put(sessionID, identitySession{
+	if err := h.sessions.Put(r.Context(), sessionID, identitySession{
 		RequestID:    requestID,
 		CodeVerifier: codeVerifier,
 		RedirectURI:  redirectURI,
@@ -246,7 +304,10 @@ func (h *IdentityHandler) HandleSession(w http.ResponseWriter, r *http.Request) 
 		Status:       "pending",
 		CreatedAt:    now,
 		ExpiresAt:    expiresAt,
-	})
+	}); err != nil {
+		h.loginStateUnavailable(w)
+		return
+	}
 
 	h.sendSDKSuccess(w, map[string]any{
 		"session_id":    sessionID,
@@ -275,8 +336,12 @@ func (h *IdentityHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, ok := h.sessions.Get(sessionID, time.Now())
-	if !ok {
+	session, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		h.loginStateUnavailable(w)
+		return
+	}
+	if session.CodeVerifier == "" || session.RequestID == "" {
 		h.sendErrorWithData(w, http.StatusGone, "IDENTITY_EXPIRED", "Identity login session expired", map[string]string{"code": "expired", "status": "expired"})
 		return
 	}
@@ -284,12 +349,6 @@ func (h *IdentityHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		h.completeLogin(w, r, sessionID, session)
 		return
 	}
-	if session.RequestID == "" {
-		h.sessions.Delete(sessionID)
-		h.sendErrorWithData(w, http.StatusGone, "IDENTITY_EXPIRED", "Identity login session expired", map[string]string{"code": "expired", "status": "expired"})
-		return
-	}
-
 	result, err := h.nodeRequest(r.Context(), http.MethodGet, "/api/v1/public/identity/authorize/request/"+url.PathEscape(session.RequestID), nil)
 	if err != nil {
 		h.logger.Warn("identity status request failed", zap.Error(err))
@@ -329,13 +388,28 @@ func (h *IdentityHandler) HandleCallback(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "通行证登录回调参数不完整，请关闭页面后重新扫码。", http.StatusBadRequest)
 		return
 	}
-	ok := h.sessions.Update(sessionID, time.Now(), func(session *identitySession) {
-		session.AuthorizationCode = code
-		session.Status = "approved"
-	})
-	if !ok {
+	session, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		h.loginStateUnavailable(w)
+		return
+	}
+	if session.CodeVerifier == "" {
 		http.Error(w, "通行证登录二维码已过期，请回到电脑端刷新二维码。", http.StatusGone)
 		return
+	}
+	if session.AuthorizationCode != code {
+		next := session
+		next.AuthorizationCode = code
+		next.Status = "approved"
+		ok, err := h.sessions.Replace(r.Context(), sessionID, session, &next)
+		if err != nil {
+			h.loginStateUnavailable(w)
+			return
+		}
+		if !ok {
+			http.Error(w, "通行证登录状态已变化，请回到电脑端查看。", http.StatusConflict)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -356,21 +430,22 @@ func (h *IdentityHandler) completeLogin(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if !result.OK {
-		h.sessions.Delete(sessionID)
 		h.sendNodeError(w, result, "Identity authorization exchange failed")
+		return
+	}
+
+	if !h.consumeSession(w, r, sessionID, session) {
 		return
 	}
 
 	address := strings.ToLower(strings.TrimSpace(firstString(result.Data, "walletAddress", "wallet_address", "address")))
 	if !isPlainWalletAddress(address) {
-		h.sessions.Delete(sessionID)
 		h.sendErrorWithData(w, http.StatusBadGateway, "IDENTITY_WALLET_MISSING", "Identity did not return a valid wallet address", map[string]string{"code": "identity_wallet_missing"})
 		return
 	}
 	accountAddress := extractCredentialSubjectString(result.Data, "WalletAccountCredential", "address")
 	accountChain := extractCredentialSubjectString(result.Data, "WalletAccountCredential", "chainKey")
 	if !isPlainWalletAddress(accountAddress) || !strings.EqualFold(accountAddress, address) || strings.TrimSpace(accountChain) == "" {
-		h.sessions.Delete(sessionID)
 		h.sendErrorWithData(w, http.StatusBadGateway, "IDENTITY_WALLET_CREDENTIAL_INVALID", "Identity returned an invalid wallet account credential", map[string]string{"code": "identity_wallet_credential_invalid"})
 		return
 	}
@@ -401,7 +476,6 @@ func (h *IdentityHandler) completeLogin(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	h.sessions.Delete(sessionID)
 	setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 	h.sendSDKSuccess(w, map[string]any{
 		"address":          address,
@@ -414,12 +488,23 @@ func (h *IdentityHandler) completeLogin(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-func (h *IdentityHandler) completeIdentityLogin(w http.ResponseWriter, r *http.Request, sessionID string, data map[string]any) {
+func (h *IdentityHandler) consumeSession(w http.ResponseWriter, r *http.Request, id string, session identitySession) bool {
+	ok, err := h.sessions.Replace(r.Context(), id, session, nil)
+	if err != nil {
+		h.loginStateUnavailable(w)
+		return false
+	}
+	if !ok {
+		h.sendError(w, http.StatusGone, "IDENTITY_EXPIRED", "Identity login session expired")
+	}
+	return ok
+}
+
+func (h *IdentityHandler) completeIdentityLogin(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	address := strings.ToLower(strings.TrimSpace(firstString(data, "walletAddress", "wallet_address", "address")))
 	accountAddress := strings.ToLower(strings.TrimSpace(extractCredentialSubjectString(data, "WalletAccountCredential", "address")))
 	accountChain := strings.TrimSpace(extractCredentialSubjectString(data, "WalletAccountCredential", "chainKey"))
 	if !isPlainWalletAddress(address) || !isPlainWalletAddress(accountAddress) || address != accountAddress || accountChain == "" {
-		h.sessions.Delete(sessionID)
 		h.sendErrorWithData(w, http.StatusBadGateway, "WALLET_IDENTITY_ACCOUNT_INVALID", "Wallet Identity did not return a valid wallet account credential", map[string]string{"code": "wallet_identity_account_invalid"})
 		return
 	}
@@ -445,7 +530,6 @@ func (h *IdentityHandler) completeIdentityLogin(w http.ResponseWriter, r *http.R
 		h.sendError(w, http.StatusInternalServerError, "REFRESH_TOKEN_FAILED", "Failed to generate refresh token")
 		return
 	}
-	h.sessions.Delete(sessionID)
 	setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 	h.sendSDKSuccess(w, map[string]any{
 		"address": address, "walletAddress": address, "did": firstString(data, "did"),

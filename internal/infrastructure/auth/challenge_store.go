@@ -1,20 +1,24 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yeying-community/warehouse/internal/domain/auth"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 )
 
 // ChallengeStore 挑战存储
 type ChallengeStore struct {
 	challenges map[string]*auth.Challenge
 	mu         sync.RWMutex
+	shared     *loginstate.Redis
 }
 
 // NewChallengeStore 创建挑战存储
@@ -30,7 +34,7 @@ func NewChallengeStore() *ChallengeStore {
 }
 
 // Create 创建挑战
-func (s *ChallengeStore) Create(address string, expiresIn time.Duration) (*auth.Challenge, error) {
+func (s *ChallengeStore) Create(ctx context.Context, address string, expiresIn time.Duration) (*auth.Challenge, error) {
 	nonce, err := generateNonce()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate nonce: %w", err)
@@ -46,7 +50,17 @@ func (s *ChallengeStore) Create(address string, expiresIn time.Duration) (*auth.
 		ExpiresAt: now.Add(expiresIn),
 	}
 
-	s.Store(challenge)
+	if s.shared != nil {
+		value, err := json.Marshal(challenge)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.shared.Set(ctx, "challenge", challenge.Address, string(value), expiresIn); err != nil {
+			return nil, err
+		}
+	} else {
+		s.Store(challenge)
+	}
 
 	return challenge, nil
 }
@@ -61,7 +75,21 @@ func (s *ChallengeStore) Store(challenge *auth.Challenge) {
 }
 
 // Get 获取挑战
-func (s *ChallengeStore) Get(address string) (*auth.Challenge, bool) {
+func (s *ChallengeStore) Get(ctx context.Context, address string) (*auth.Challenge, error) {
+	if s.shared != nil {
+		value, err := s.shared.Get(ctx, "challenge", strings.ToLower(address))
+		if err != nil || value == "" {
+			return nil, err
+		}
+		var challenge auth.Challenge
+		if err := json.Unmarshal([]byte(value), &challenge); err != nil {
+			return nil, loginstate.ErrUnavailable
+		}
+		if challenge.IsExpired() {
+			return nil, nil
+		}
+		return &challenge, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -69,28 +97,35 @@ func (s *ChallengeStore) Get(address string) (*auth.Challenge, bool) {
 	challenge, ok := s.challenges[key]
 
 	if !ok {
-		return nil, false
+		return nil, nil
 	}
 
 	// 检查是否过期
 	if challenge.IsExpired() {
-		return nil, false
+		return nil, nil
 	}
 
-	return challenge, true
+	return challenge, nil
 }
 
 // Consume removes only the verified challenge. Concurrent verification or a
 // newer challenge for the same address invalidates the old attempt.
-func (s *ChallengeStore) Consume(challenge *auth.Challenge) bool {
+func (s *ChallengeStore) Consume(ctx context.Context, challenge *auth.Challenge) (bool, error) {
+	if s.shared != nil {
+		value, err := json.Marshal(challenge)
+		if err != nil {
+			return false, err
+		}
+		return s.shared.CompareAndSwap(ctx, "challenge", challenge.Address, string(value), "")
+	}
 	key := strings.ToLower(challenge.Address)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.challenges[key] != challenge || challenge.IsExpired() {
-		return false
+		return false, nil
 	}
 	delete(s.challenges, key)
-	return true
+	return true, nil
 }
 
 // Delete 删除挑战

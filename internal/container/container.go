@@ -18,6 +18,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/infrastructure/database"
 	infraEmail "github.com/yeying-community/warehouse/internal/infrastructure/email"
 	"github.com/yeying-community/warehouse/internal/infrastructure/logger"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"github.com/yeying-community/warehouse/internal/infrastructure/permission"
 	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"github.com/yeying-community/warehouse/internal/interface/http"
@@ -34,8 +35,9 @@ type Container struct {
 	Logger *zap.Logger
 
 	// Database
-	DB             *database.PostgresDB
-	storageOwnerDB *database.PostgresDB
+	DB               *database.PostgresDB
+	storageOwnerDB   *database.PostgresDB
+	sharedLoginState *loginstate.Redis
 
 	// Repositories
 	UserRepository                user.Repository
@@ -194,6 +196,9 @@ func NewContainer(cfg *config.Config) (_ *Container, resultErr error) {
 	if err := c.initLogger(); err != nil {
 		return nil, fmt.Errorf("failed to init logger: %w", err)
 	}
+	if err := c.initSharedLoginState(); err != nil {
+		return nil, fmt.Errorf("failed to init shared login state: %w", err)
+	}
 
 	if err := c.initDatabase(); err != nil {
 		return nil, fmt.Errorf("failed to init database: %w", err)
@@ -220,6 +225,19 @@ func NewContainer(cfg *config.Config) (_ *Container, resultErr error) {
 	}
 
 	return c, nil
+}
+
+func (c *Container) initSharedLoginState() error {
+	if strings.TrimSpace(c.Config.Redis.URL) == "" {
+		return nil
+	}
+	state, err := loginstate.NewRedis(c.Config.Redis.URL, c.Config.Redis.KeyPrefix)
+	if err != nil {
+		return err
+	}
+	c.sharedLoginState = state
+	c.Logger.Info("shared login state configured")
+	return nil
 }
 
 // initLogger 初始化日志器
@@ -496,6 +514,7 @@ func (c *Container) initAuthenticators() error {
 		c.Logger,
 		c.Config.Web3.AutoCreateOnUCAN && c.Config.Node.Role != "cluster",
 	)
+	c.Web3Auth.SetSharedLoginState(c.sharedLoginState)
 	c.Authenticators = append(c.Authenticators, c.Web3Auth)
 
 	c.Logger.Info("authenticators initialized", zap.Int("count", len(c.Authenticators)))
@@ -552,10 +571,14 @@ func (c *Container) initHandlers() error {
 			c.Config.Identity,
 			c.Logger,
 		)
+		c.IdentityHandler.SetSharedLoginState(c.sharedLoginState)
 	}
 
 	// 邮箱验证码登录处理器
 	emailStore := infraAuth.NewEmailCodeStore()
+	if c.sharedLoginState != nil {
+		emailStore = infraAuth.NewSharedEmailCodeStore(c.sharedLoginState)
+	}
 	emailSender := infraEmail.NewSender(c.Config.Email, c.Logger)
 	c.EmailAuthHandler = handler.NewEmailAuthHandler(
 		c.Web3Auth,
@@ -719,6 +742,11 @@ func (c *Container) Close() error {
 			c.Logger.Error("failed to close database", zap.Error(err))
 		} else {
 			c.Logger.Info("database connection closed")
+		}
+	}
+	if c.sharedLoginState != nil {
+		if err := c.sharedLoginState.Close(); err != nil && versionCloseErr == nil {
+			versionCloseErr = err
 		}
 	}
 

@@ -344,6 +344,10 @@ func (s *UploadSessionService) UploadPart(ctx context.Context, uploader *user.Us
 }
 
 func (s *UploadSessionService) Complete(ctx context.Context, uploader *user.User, id string) (*UploadSession, error) {
+	return s.CompleteWithGuard(ctx, uploader, id, nil)
+}
+
+func (s *UploadSessionService) CompleteWithGuard(ctx context.Context, uploader *user.User, id string, pin func() (func(), error)) (*UploadSession, error) {
 	unlock := s.lockSession(id)
 	defer unlock()
 	session, err := s.loadActiveSession(id)
@@ -356,6 +360,18 @@ func (s *UploadSessionService) Complete(ctx context.Context, uploader *user.User
 	}
 	if err := s.validateCompleteParts(session); err != nil {
 		return nil, err
+	}
+	if pin != nil {
+		release, err := pin()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		// The target or grants may have changed while waiting for publication.
+		target, err = s.authorizeSession(ctx, uploader, session)
+		if err != nil {
+			return nil, err
+		}
 	}
 	oldSize, err := getExistingFileSize(target.FullPath)
 	if err != nil {
@@ -463,20 +479,31 @@ func (s *UploadSessionService) CleanupExpired(ctx context.Context, now time.Time
 		if !entry.IsDir() {
 			continue
 		}
+		// Skip a session while a request is uploading or finalizing it.
+		value, _ := s.locks.LoadOrStore(entry.Name(), &sync.Mutex{})
+		mutex := value.(*sync.Mutex)
+		if !mutex.TryLock() {
+			continue
+		}
 		session, err := s.loadSession(entry.Name())
 		if errors.Is(err, ErrUploadSessionNotFound) {
+			mutex.Unlock()
 			continue
 		}
 		if err != nil {
+			mutex.Unlock()
 			if s.logger != nil {
 				s.logger.Warn("failed to load upload session during cleanup", zap.String("id", entry.Name()), zap.Error(err))
 			}
 			continue
 		}
 		if session.Status == UploadSessionStatusActive && now.Before(session.ExpiresAt) {
+			mutex.Unlock()
 			continue
 		}
-		if err := os.RemoveAll(s.sessionDir(entry.Name())); err != nil {
+		err = os.RemoveAll(s.sessionDir(entry.Name()))
+		mutex.Unlock()
+		if err != nil {
 			return cleaned, err
 		}
 		cleaned++

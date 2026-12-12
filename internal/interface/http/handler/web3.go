@@ -2,10 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/auth"
 	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
+	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"github.com/yeying-community/warehouse/internal/interface/http/dto"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/sha3"
@@ -193,7 +195,11 @@ func (h *Web3Handler) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 创建挑战
-	challenge, err := h.web3Auth.CreateChallenge(address)
+	challenge, err := h.web3Auth.CreateChallenge(ctx, address)
+	if errors.Is(err, loginstate.ErrUnavailable) {
+		h.sendError(w, http.StatusServiceUnavailable, "LOGIN_STATE_UNAVAILABLE", "Login temporarily unavailable")
+		return
+	}
 	if err != nil {
 		h.logger.Error("failed to create challenge", zap.String("address", address), zap.Error(err))
 		h.sendError(w, http.StatusInternalServerError, "CHALLENGE_CREATION_FAILED", "Failed to create challenge")
@@ -264,6 +270,10 @@ func (h *Web3Handler) HandleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// 验证签名并生成 token
 	token, err := h.web3Auth.VerifySignature(ctx, req.Address, req.Signature)
+	if errors.Is(err, loginstate.ErrUnavailable) {
+		h.sendError(w, http.StatusServiceUnavailable, "LOGIN_STATE_UNAVAILABLE", "Login temporarily unavailable")
+		return
+	}
 	if err != nil {
 		h.logger.Warn("signature verification failed",
 			zap.String("address", req.Address),

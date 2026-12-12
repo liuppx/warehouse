@@ -7,6 +7,7 @@ import (
 // Config 应用配置
 type Config struct {
 	Server      ServerConfig      `yaml:"server"`
+	Redis       RedisConfig       `yaml:"redis"`
 	Database    DatabaseConfig    `yaml:"database"` // 新增
 	Node        NodeConfig        `yaml:"node"`
 	Replication ReplicationConfig `yaml:"replication"`
@@ -19,6 +20,12 @@ type Config struct {
 	Security    SecurityConfig    `yaml:"security"`
 	CORS        CORSConfig        `yaml:"cors"`
 	Log         LogConfig         `yaml:"log"`
+}
+
+// RedisConfig controls optional shared authentication state.
+type RedisConfig struct {
+	URL       string `yaml:"url"`
+	KeyPrefix string `yaml:"key_prefix"`
 }
 
 // DatabaseConfig 数据库配置
@@ -214,6 +221,7 @@ func DefaultConfig() *Config {
 			IdleTimeout:     60 * time.Second,
 			ShutdownTimeout: 10 * time.Second,
 		},
+		Redis: RedisConfig{KeyPrefix: "warehouse:login:v1"},
 		Database: DatabaseConfig{
 			Type:         "postgres", // 默认使用 PostgreSQL
 			Host:         "localhost",

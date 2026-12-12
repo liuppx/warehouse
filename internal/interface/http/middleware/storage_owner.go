@@ -27,6 +27,7 @@ const (
 	storageOwnerLockLogThreshold  = time.Second
 	storageOwnerLockLogInterval   = 30 * time.Second
 	storageOwnerHoldLogThreshold  = 5 * time.Second
+	storageOwnerWriteLockTimeout  = 5 * time.Second
 )
 
 type storageOwnerStore interface {
@@ -144,73 +145,44 @@ func ServeStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (
 	if !enabled {
 		return func() {}, true
 	}
-	return state.router.route(w, r, ownerID, state)
+	assignment, local := state.router.route(w, r, ownerID, state)
+	if !local {
+		return nil, false
+	}
+	write := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != "PROPFIND"
+	return state.router.pin(w, r, ownerID, assignment, write)
 }
 
-func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, state storageOwnerContext) (func(), bool) {
+// RouteStorageOwner routes work that only accesses node-local upload staging.
+// The returned guard rechecks the same assignment under the write lock before
+// any staged data can be published to the owner's live filesystem.
+func RouteStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (func() (func(), bool), bool) {
+	state, enabled := r.Context().Value(storageOwnerContext{}).(storageOwnerContext)
+	if !enabled {
+		return func() (func(), bool) { return func() {}, true }, true
+	}
+	assignment, local := state.router.route(w, r, ownerID, state)
+	if !local {
+		return nil, false
+	}
+	return func() (func(), bool) { return state.router.pin(w, r, ownerID, assignment, true) }, true
+}
+
+func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, state storageOwnerContext) (repository.StorageOwnerAssignment, bool) {
 	hop := state.hop
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	assignment, err := o.owners.Find(ctx, ownerID)
 	if err != nil {
 		o.unavailable(w, err)
-		return nil, false
+		return repository.StorageOwnerAssignment{}, false
 	}
 	if hop != nil && (hop.Owner != ownerID || hop.Epoch != assignment.Epoch || assignment.NodeID != o.cfg.ID) {
 		o.unavailable(w, repository.ErrStorageOwnerUnavailable)
-		return nil, false
+		return repository.StorageOwnerAssignment{}, false
 	}
 	if assignment.NodeID == o.cfg.ID {
-		write := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != "PROPFIND"
-		pinCtx := ctx
-		if write {
-			// Writes wait for an in-progress snapshot or writer to release the
-			// owner row. Use the request context so client cancellation still
-			// stops a queued lock request.
-			pinCtx = r.Context()
-		}
-		lockStarted := time.Now()
-		stopLockWaitLog := o.watchOwnerLockWait(r, ownerID, write, assignment.NodeID, lockStarted)
-		release, err := o.owners.Pin(pinCtx, ownerID, assignment, write)
-		stopLockWaitLog()
-		lockWait := time.Since(lockStarted)
-		if err != nil {
-			o.logger.Warn("storage owner lock acquisition failed",
-				zap.String("request_id", RequestID(r.Context())),
-				zap.String("owner_id", ownerID),
-				zap.String("node_id", assignment.NodeID),
-				zap.String("method", r.Method),
-				zap.Bool("write", write),
-				zap.Duration("lock_wait", lockWait),
-				zap.Error(err))
-			o.unavailable(w, err)
-			return nil, false
-		}
-		if lockWait >= storageOwnerLockLogThreshold {
-			o.logger.Info("storage owner lock acquired after waiting",
-				zap.String("request_id", RequestID(r.Context())),
-				zap.String("owner_id", ownerID),
-				zap.String("node_id", assignment.NodeID),
-				zap.String("method", r.Method),
-				zap.Bool("write", write),
-				zap.Duration("lock_wait", lockWait))
-		}
-		stopLockHoldLog := o.watchOwnerLockHold(r, ownerID, write, assignment.NodeID, lockWait, lockStarted)
-		return func() {
-			heldFor := time.Since(lockStarted)
-			stopLockHoldLog()
-			release()
-			if heldFor >= storageOwnerHoldLogThreshold {
-				o.logger.Info("storage owner lock released after long request",
-					zap.String("request_id", RequestID(r.Context())),
-					zap.String("owner_id", ownerID),
-					zap.String("node_id", assignment.NodeID),
-					zap.String("method", r.Method),
-					zap.Bool("write", write),
-					zap.Duration("lock_wait", lockWait),
-					zap.Duration("lock_held", heldFor-lockWait))
-			}
-		}, true
+		return assignment, true
 	}
 	node, err := o.nodes.Get(ctx, assignment.NodeID)
 	if err == nil && (node == nil || node.Role != "cluster" || !node.Healthy(time.Now(), storageNodeStaleness)) {
@@ -218,15 +190,66 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 	}
 	if err != nil {
 		o.unavailable(w, err)
-		return nil, false
+		return repository.StorageOwnerAssignment{}, false
 	}
 	if err := config.ValidateClusterNodeURL(node.AdvertiseURL); err != nil {
 		o.unavailable(w, err)
-		return nil, false
+		return repository.StorageOwnerAssignment{}, false
 	}
 	target, _ := url.Parse(node.AdvertiseURL)
 	o.forward(w, r, target, storageForward{S3: state.s3, Source: o.cfg.ID, Target: assignment.NodeID, Owner: ownerID, Epoch: assignment.Epoch, SentAt: time.Now().Unix()})
-	return nil, false
+	return repository.StorageOwnerAssignment{}, false
+}
+
+func (o *StorageOwnerRouter) pin(w http.ResponseWriter, r *http.Request, ownerID string, assignment repository.StorageOwnerAssignment, write bool) (func(), bool) {
+	timeout := 3 * time.Second
+	if write {
+		timeout = storageOwnerWriteLockTimeout
+	}
+	pinCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	lockStarted := time.Now()
+	stopLockWaitLog := o.watchOwnerLockWait(r, ownerID, write, assignment.NodeID, lockStarted)
+	release, err := o.owners.Pin(pinCtx, ownerID, assignment, write)
+	stopLockWaitLog()
+	lockWait := time.Since(lockStarted)
+	if err != nil {
+		o.logger.Warn("storage owner lock acquisition failed",
+			zap.String("request_id", RequestID(r.Context())),
+			zap.String("owner_id", ownerID),
+			zap.String("node_id", assignment.NodeID),
+			zap.String("method", r.Method),
+			zap.Bool("write", write),
+			zap.Duration("lock_wait", lockWait),
+			zap.Error(err))
+		o.unavailable(w, err)
+		return nil, false
+	}
+	if lockWait >= storageOwnerLockLogThreshold {
+		o.logger.Info("storage owner lock acquired after waiting",
+			zap.String("request_id", RequestID(r.Context())),
+			zap.String("owner_id", ownerID),
+			zap.String("node_id", assignment.NodeID),
+			zap.String("method", r.Method),
+			zap.Bool("write", write),
+			zap.Duration("lock_wait", lockWait))
+	}
+	stopLockHoldLog := o.watchOwnerLockHold(r, ownerID, write, assignment.NodeID, lockWait, lockStarted)
+	return func() {
+		heldFor := time.Since(lockStarted) - lockWait
+		stopLockHoldLog()
+		release()
+		if heldFor >= storageOwnerHoldLogThreshold {
+			o.logger.Info("storage owner lock released after long request",
+				zap.String("request_id", RequestID(r.Context())),
+				zap.String("owner_id", ownerID),
+				zap.String("node_id", assignment.NodeID),
+				zap.String("method", r.Method),
+				zap.Bool("write", write),
+				zap.Duration("lock_wait", lockWait),
+				zap.Duration("lock_held", heldFor))
+		}
+	}, true
 }
 
 func (o *StorageOwnerRouter) watchOwnerLockHold(r *http.Request, ownerID string, write bool, nodeID string, lockWait time.Duration, started time.Time) func() {
@@ -324,6 +347,7 @@ func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, tar
 			req.Out.URL.RawQuery = req.In.URL.RawQuery
 			req.Out.Header.Set("X-Forwarded-Proto", proto)
 			req.Out.Header.Set("X-Forwarded-Host", req.In.Host)
+			req.Out.Header.Set("X-Request-ID", RequestID(req.In.Context()))
 			req.Out.Header.Set(storageForwardHeader, wire)
 			req.Out.Header.Set(storageForwardSignatureHeader, base64.RawURLEncoding.EncodeToString(o.sign(req.Out, wire)))
 		},

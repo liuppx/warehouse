@@ -7,6 +7,7 @@ import (
 
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/interface/http/handler"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
@@ -34,6 +35,35 @@ func TestClusterCredentialRoutesRequireAuthentication(t *testing.T) {
 			mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 			if recorder.Code != http.StatusUnauthorized {
 				t.Fatalf("expected unauthorized response for unauthenticated request, got %d", recorder.Code)
+			}
+		})
+	}
+}
+
+func TestClusterLoginRoutesRequireSharedStateOrConfiguredLoginNode(t *testing.T) {
+	tests := []struct {
+		name       string
+		redisURL   string
+		nodeID     string
+		loginNode  string
+		wantRoutes bool
+	}{
+		{name: "other node without Redis", nodeID: "node-b", loginNode: "node-a"},
+		{name: "configured login node", nodeID: "node-a", loginNode: "node-a", wantRoutes: true},
+		{name: "any node with shared Redis", redisURL: "redis://redis:6379/0", nodeID: "node-b", loginNode: "", wantRoutes: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router := &Router{
+				config: &config.Config{
+					Redis: config.RedisConfig{URL: test.redisURL},
+					Node:  config.NodeConfig{ID: test.nodeID, LoginNodeID: test.loginNode},
+				},
+				storageOwners: &middleware.StorageOwnerRouter{},
+			}
+			if got := router.shouldSetupLoginRoutes(); got != test.wantRoutes {
+				t.Fatalf("shouldSetupLoginRoutes() = %v, want %v", got, test.wantRoutes)
 			}
 		})
 	}
