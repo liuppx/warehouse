@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const defaultDatabaseTimeout = 3 * time.Second
+const defaultDependencyTimeout = 3 * time.Second
 
 const (
 	StatusReady    = "ready"
@@ -39,26 +39,34 @@ func (r Result) Ready() bool {
 
 // ReadinessChecker verifies dependencies required for active traffic.
 type ReadinessChecker struct {
-	db              Pinger
-	webdavDirectory string
-	dbTimeout       time.Duration
+	db                Pinger
+	redis             Pinger
+	webdavDirectory   string
+	dependencyTimeout time.Duration
 }
 
-// NewReadinessChecker creates a checker for database connectivity and WebDAV storage.
-func NewReadinessChecker(db Pinger, webdavDirectory string) *ReadinessChecker {
+// NewReadinessChecker creates a checker for database connectivity, optional
+// configured Redis connectivity, and WebDAV storage.
+func NewReadinessChecker(db Pinger, webdavDirectory string, redis ...Pinger) *ReadinessChecker {
+	var redisPinger Pinger
+	if len(redis) > 0 {
+		redisPinger = redis[0]
+	}
 	return &ReadinessChecker{
-		db:              db,
-		webdavDirectory: webdavDirectory,
-		dbTimeout:       defaultDatabaseTimeout,
+		db:                db,
+		redis:             redisPinger,
+		webdavDirectory:   webdavDirectory,
+		dependencyTimeout: defaultDependencyTimeout,
 	}
 }
 
 // Check executes the readiness checks.
 func (c *ReadinessChecker) Check(ctx context.Context) Result {
-	results := []CheckResult{
-		c.checkDatabase(ctx),
-		c.checkWebDAVDirectory(),
+	results := []CheckResult{c.checkDatabase(ctx)}
+	if c.redis != nil {
+		results = append(results, c.checkRedis(ctx))
 	}
+	results = append(results, c.checkWebDAVDirectory())
 
 	overall := StatusReady
 	for _, result := range results {
@@ -89,7 +97,7 @@ func (c *ReadinessChecker) checkDatabase(ctx context.Context) CheckResult {
 	pingCtx := ctx
 	cancel := func() {}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		pingCtx, cancel = context.WithTimeout(ctx, c.dbTimeout)
+		pingCtx, cancel = context.WithTimeout(ctx, c.dependencyTimeout)
 	}
 	defer cancel()
 
@@ -98,6 +106,21 @@ func (c *ReadinessChecker) checkDatabase(ctx context.Context) CheckResult {
 		result.Error = err.Error()
 	}
 
+	return result
+}
+
+func (c *ReadinessChecker) checkRedis(ctx context.Context) CheckResult {
+	result := CheckResult{Name: "redis", Status: StatusReady}
+	pingCtx := ctx
+	cancel := func() {}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		pingCtx, cancel = context.WithTimeout(ctx, c.dependencyTimeout)
+	}
+	defer cancel()
+	if err := c.redis.PingContext(pingCtx); err != nil {
+		result.Status = StatusNotReady
+		result.Error = err.Error()
+	}
 	return result
 }
 
