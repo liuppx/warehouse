@@ -101,15 +101,9 @@ func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Replica node unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	release, err := s.owners.PinSnapshot(checkCtx, string(ownerID), assignment)
+	revision, err := s.snapshotRevision(checkCtx, string(ownerID), assignment)
 	if err != nil {
 		http.Error(w, "Owner busy", http.StatusServiceUnavailable)
-		return
-	}
-	defer release()
-	revision, err := s.owners.ReplicaRevision(checkCtx, string(ownerID))
-	if err != nil {
-		http.Error(w, "Owner revision unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	cancelCheck()
@@ -133,7 +127,32 @@ func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 		// A missing trailer makes the receiver discard the entire transfer.
 		return
 	}
+	// Snapshot streaming can take a long time for large owners. Keep the
+	// owner write lock only around the initial and final revision checks so
+	// ordinary uploads are not blocked for the duration of the transfer.
+	checkCtx, cancelCheck = context.WithTimeout(ctx, 3*time.Second)
+	defer cancelCheck()
+	currentRevision, err := s.snapshotRevision(checkCtx, string(ownerID), assignment)
+	if err != nil {
+		s.logger.Info("owner snapshot discarded because storage is busy",
+			zap.String("owner_id", string(ownerID)), zap.Error(err))
+		return
+	}
+	if currentRevision != revision {
+		s.logger.Info("owner snapshot discarded because storage changed during transfer",
+			zap.String("owner_id", string(ownerID)))
+		return
+	}
 	w.Header().Set(snapshotDigestHeader, hex.EncodeToString(digest.Sum(nil)))
+}
+
+func (s *StorageReplica) snapshotRevision(ctx context.Context, ownerID string, assignment repository.StorageOwnerAssignment) (string, error) {
+	release, err := s.owners.PinSnapshot(ctx, ownerID, assignment)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return s.owners.ReplicaRevision(ctx, ownerID)
 }
 
 func (s *StorageReplica) Run(ctx context.Context) {
@@ -254,7 +273,9 @@ func (s *StorageReplica) receiveSnapshot(ctx context.Context, resp *http.Respons
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	release, err := s.owners.Pin(checkCtx, assignment.OwnerID, assignment.StorageOwnerAssignment, false)
+	// Publish while briefly excluding owner writes. This closes the race where
+	// a write could start after the revision read but before current is moved.
+	release, err := s.owners.PinSnapshot(checkCtx, assignment.OwnerID, assignment.StorageOwnerAssignment)
 	if err != nil {
 		return err
 	}

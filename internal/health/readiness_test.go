@@ -26,6 +26,18 @@ func TestReadinessCheckerReady(t *testing.T) {
 	}
 }
 
+func TestReadinessCheckerRedisFailure(t *testing.T) {
+	dir := t.TempDir()
+	checker := NewReadinessChecker(fakePinger{}, dir, fakePinger{err: errors.New("redis down")})
+	result := checker.Check(context.Background())
+	if result.Ready() {
+		t.Fatalf("expected not ready result when configured Redis is unavailable, got %#v", result)
+	}
+	if result.Checks[1].Name != "redis" || result.Checks[1].Status != StatusNotReady {
+		t.Fatalf("expected Redis failure, got %#v", result.Checks[1])
+	}
+}
+
 func TestReadinessCheckerDatabaseFailure(t *testing.T) {
 	dir := t.TempDir()
 	checker := NewReadinessChecker(fakePinger{err: errors.New("db down")}, dir)

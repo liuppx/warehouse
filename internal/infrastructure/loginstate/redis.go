@@ -43,6 +43,10 @@ func (s *Redis) Ping(ctx context.Context) error {
 	return stateError(s.client.Ping(ctx).Err())
 }
 
+// PingContext adapts Redis health checks to the shared dependency pinger
+// contract used by Warehouse readiness.
+func (s *Redis) PingContext(ctx context.Context) error { return s.Ping(ctx) }
+
 func (s *Redis) key(scope, id string) string {
 	return fmt.Sprintf("%s:%s:%x", s.prefix, scope, sha256.Sum256([]byte(id)))
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +38,22 @@ func TestValidateSharedLoginStateRequiresKeyPrefix(t *testing.T) {
 	cfg.Redis.KeyPrefix = " "
 	if err := validateSharedLoginState(cfg); err == nil {
 		t.Fatal("expected shared login state to require a key prefix")
+	}
+}
+
+func TestClusterRoleRequiresRedis(t *testing.T) {
+	loader := NewLoader()
+	cfg := DefaultConfig()
+	cfg.Node.Role = "cluster"
+	cfg.Node.ID = "warehouse-node-a"
+	cfg.Node.AdvertiseURL = "http://127.0.0.1:6065"
+	cfg.Node.ForwardingSecret = strings.Repeat("x", 32)
+	if err := loader.validateNode(cfg); err == nil || !strings.Contains(err.Error(), "redis.url") {
+		t.Fatalf("expected cluster role to require Redis, got %v", err)
+	}
+	cfg.Redis.URL = "redis://127.0.0.1:6379/0"
+	if err := loader.validateNode(cfg); err != nil {
+		t.Fatalf("expected cluster role with Redis to validate, got %v", err)
 	}
 }
 

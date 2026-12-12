@@ -453,6 +453,9 @@ func (l *Loader) validateNode(config *Config) error {
 	}
 	if role == "cluster" {
 		config.Node.ForwardingSecret = strings.TrimSpace(config.Node.ForwardingSecret)
+		if config.Redis.URL == "" {
+			return errors.New("cluster role requires redis.url for shared login state")
+		}
 		if config.Node.ID == "" || len(config.Node.ForwardingSecret) < 32 {
 			return errors.New("cluster role requires node.id and a forwarding secret of at least 32 characters")
 		}

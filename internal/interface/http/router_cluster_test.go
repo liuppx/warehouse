@@ -40,6 +40,30 @@ func TestClusterCredentialRoutesRequireAuthentication(t *testing.T) {
 	}
 }
 
+func TestClusterNotificationReadRoutesRequireAuthentication(t *testing.T) {
+	logger := zap.NewNop()
+	router := &Router{
+		config:              &config.Config{WebDAV: config.WebDAVConfig{Prefix: "/dav"}},
+		logger:              logger,
+		notificationHandler: handler.NewNotificationHandler(nil, nil, logger),
+	}
+	mux := http.NewServeMux()
+	router.setupClusterNotificationRoutes(mux)
+
+	for _, path := range []string{
+		"/api/v1/public/notifications/read",
+		"/api/v1/public/notifications/read-all",
+	} {
+		t.Run(path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, nil))
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("expected unauthorized response for unauthenticated request, got %d", recorder.Code)
+			}
+		})
+	}
+}
+
 func TestClusterLoginRoutesRequireSharedStateOrConfiguredLoginNode(t *testing.T) {
 	tests := []struct {
 		name       string

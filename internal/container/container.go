@@ -5,6 +5,7 @@ import (
 	"fmt"
 	stdhttp "net/http"
 	"strings"
+	"time"
 
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
 	"github.com/yeying-community/warehouse/internal/application/service"
@@ -234,6 +235,12 @@ func (c *Container) initSharedLoginState() error {
 	state, err := loginstate.NewRedis(c.Config.Redis.URL, c.Config.Redis.KeyPrefix)
 	if err != nil {
 		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := state.Ping(ctx); err != nil {
+		_ = state.Close()
+		return fmt.Errorf("connect to required Redis shared login state: %w", err)
 	}
 	c.sharedLoginState = state
 	c.Logger.Info("shared login state configured")
@@ -532,7 +539,7 @@ func (c *Container) authAssetSpaceManager() *assetspace.Manager {
 // initHandlers 初始化处理器
 func (c *Container) initHandlers() error {
 	// 健康检查处理器
-	readinessChecker := apphealth.NewReadinessChecker(c.DB.DB, c.Config.WebDAV.Directory)
+	readinessChecker := apphealth.NewReadinessChecker(c.DB.DB, c.Config.WebDAV.Directory, c.sharedLoginState)
 	c.HealthHandler = handler.NewHealthHandler(c.Logger, readinessChecker)
 	if c.Config.Replication.Enabled {
 		c.InternalReplicationHandler = handler.NewInternalReplicationHandler(

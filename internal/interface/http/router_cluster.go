@@ -10,6 +10,7 @@ import (
 
 func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 	r.setupClusterCredentialRoutes(mux)
+	r.setupClusterMetadataRoutes(mux)
 	if r.storageReplica != nil {
 		mux.Handle(service.StorageReplicaPath, r.storageReplica)
 	}
@@ -47,16 +48,76 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 	} {
 		mux.Handle(path, r.createAuthenticatedHandler(next))
 	}
-	if r.notificationHandler != nil {
-		mux.Handle("/api/v1/public/notifications/unread-count", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleUnreadCount)))
-		mux.Handle("/api/v1/public/notifications/list", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleList)))
-		mux.Handle("/api/v1/public/notifications/stream", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleStream)))
-	}
+	r.setupClusterNotificationRoutes(mux)
 	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/public/share/revoke", "/api/v1/"} {
 		mux.HandleFunc(path, http.NotFound)
 	}
 	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)
 	mux.HandleFunc("/api/v1/public/share/", r.shareHandler.HandleAccess)
+}
+
+// setupClusterMetadataRoutes registers endpoints whose state is stored in the
+// shared database. File operations are registered separately so they can pass
+// through storage-owner routing before touching a local filesystem.
+func (r *Router) setupClusterMetadataRoutes(mux *http.ServeMux) {
+	if r.assetToolHandler != nil {
+		mux.Handle("/api/v1/public/tools/warehouse", r.createAuthenticatedHandler(withCurrentStorageOwner(r.assetToolHandler.HandleCatalog)))
+		mux.Handle("/api/v1/public/tools/warehouse/call", r.createAuthenticatedHandler(withCurrentStorageOwner(r.assetToolHandler.HandleCall)))
+	}
+	if r.userHandler != nil {
+		mux.Handle("/api/v1/public/webdav/user/password", r.createAuthenticatedHandler(http.HandlerFunc(r.userHandler.UpdatePassword)))
+	}
+	if r.notificationHandler != nil {
+		mux.Handle("/api/v1/public/notifications/preferences", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandlePreferences)))
+	}
+	if r.groupHandler != nil {
+		for path, next := range map[string]http.HandlerFunc{
+			"/api/v1/public/webdav/group/groups":          r.groupHandler.HandleGroupList,
+			"/api/v1/public/webdav/group/groups/create":   r.groupHandler.HandleGroupCreate,
+			"/api/v1/public/webdav/group/groups/update":   r.groupHandler.HandleGroupUpdate,
+			"/api/v1/public/webdav/group/groups/delete":   r.groupHandler.HandleGroupDelete,
+			"/api/v1/public/webdav/group/members":         r.groupHandler.HandleMemberList,
+			"/api/v1/public/webdav/group/members/create":  r.groupHandler.HandleMemberCreate,
+			"/api/v1/public/webdav/group/members/update":  r.groupHandler.HandleMemberUpdate,
+			"/api/v1/public/webdav/group/members/name":    r.groupHandler.HandleMemberNameUpdate,
+			"/api/v1/public/webdav/group/members/alias":   r.groupHandler.HandleMemberAliasUpdate,
+			"/api/v1/public/webdav/group/members/approve": r.groupHandler.HandleMemberApprove,
+			"/api/v1/public/webdav/group/members/reject":  r.groupHandler.HandleMemberReject,
+			"/api/v1/public/webdav/group/members/delete":  r.groupHandler.HandleMemberDelete,
+		} {
+			mux.Handle(path, r.createAuthenticatedHandler(next))
+		}
+	}
+	if r.notificationHandler != nil {
+		for path, next := range map[string]http.HandlerFunc{
+			"/api/v1/admin/notifications/list":         r.notificationHandler.HandleAdminList,
+			"/api/v1/admin/notifications/unread-count": r.notificationHandler.HandleAdminUnreadCount,
+			"/api/v1/admin/notifications/read":         r.notificationHandler.HandleAdminMarkRead,
+			"/api/v1/admin/notifications/read-all":     r.notificationHandler.HandleAdminMarkAllRead,
+			"/api/v1/admin/notifications/create":       r.notificationHandler.HandleAdminCreate,
+			"/api/v1/admin/notifications/stream":       r.notificationHandler.HandleAdminStream,
+		} {
+			mux.Handle(path, r.createAdminHandler(http.HandlerFunc(next)))
+		}
+	}
+	if r.shareHandler != nil {
+		mux.Handle("/api/v1/public/share/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.shareHandler.HandleRevoke)))
+	}
+	if r.shareUserHandler != nil {
+		mux.Handle("/api/v1/public/share/user/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleRevoke)))
+		mux.Handle("/api/v1/public/share/user/audiences", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleListAudiences)))
+	}
+}
+
+func (r *Router) setupClusterNotificationRoutes(mux *http.ServeMux) {
+	if r.notificationHandler == nil {
+		return
+	}
+	mux.Handle("/api/v1/public/notifications/unread-count", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleUnreadCount)))
+	mux.Handle("/api/v1/public/notifications/list", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleList)))
+	mux.Handle("/api/v1/public/notifications/read", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleMarkRead)))
+	mux.Handle("/api/v1/public/notifications/read-all", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleMarkAllRead)))
+	mux.Handle("/api/v1/public/notifications/stream", r.createAuthenticatedHandler(http.HandlerFunc(r.notificationHandler.HandleStream)))
 }
 
 func (r *Router) setupClusterCredentialRoutes(mux *http.ServeMux) {
