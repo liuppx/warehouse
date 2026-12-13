@@ -27,6 +27,7 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 		"/api/v1/public/assets/objects":           r.assetObjectHandler.HandleObjects,
 		"/api/v1/public/share/create":             r.shareHandler.HandleCreate,
 		"/api/v1/public/webdav/recycle/list":      r.recycleHandler.HandleList,
+		"/api/v1/public/webdav/recycle/directory":  r.recycleHandler.HandleDirectory,
 		"/api/v1/public/webdav/recycle/recover":   r.recycleHandler.HandleRecover,
 		"/api/v1/public/webdav/recycle/permanent": r.recycleHandler.HandleRemove,
 		"/api/v1/public/webdav/recycle/clear":     r.recycleHandler.HandleClear,

@@ -1100,6 +1100,28 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/RecycleList"}
         "403": {$ref: "#/components/responses/PlainTextError"}
+  /api/v1/public/webdav/recycle/directory:
+    get:
+      tags: [Recycle]
+      operationId: listRecycleDirectory
+      summary: 列出回收站目录内容
+      parameters:
+        - {name: hash, in: query, required: true, schema: {type: string}}
+        - {name: path, in: query, schema: {type: string, default: ""}}
+      responses:
+        "200":
+          description: 目录内容
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/RecycleDirectoryEntry"}
+        "400": {$ref: "#/components/responses/PlainTextError"}
+        "403": {$ref: "#/components/responses/PlainTextError"}
   /api/v1/public/webdav/recycle/recover:
     post:
       tags: [Recycle]
@@ -2537,6 +2559,14 @@ components:
         size: {type: integer, format: int64, minimum: 0}
         deletedAt: {type: string, format: date-time}
         directory: {type: string}
+        isDir: {type: boolean}
+    RecycleDirectoryEntry:
+      type: object
+      required: [name, path, size, isDir]
+      properties:
+        name: {type: string}
+        path: {type: string}
+        size: {type: integer, format: int64, minimum: 0}
         isDir: {type: boolean}
     RecycleList:
       type: object

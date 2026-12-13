@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { Delete, FolderOpened } from '@element-plus/icons-vue'
-import type { RecycleItem } from '@/api'
+import type { RecycleDirectoryEntry, RecycleItem } from '@/api'
 
-defineProps<{
+type RecycleRow = RecycleItem | RecycleDirectoryEntry
+
+const props = defineProps<{
   isMobile: boolean
-  rows: RecycleItem[]
+  rows: RecycleRow[]
+  inDirectory?: boolean
   loading: boolean
   onRowClick: (...args: any[]) => void
   formatRecycleFullPath: (path: string) => string
@@ -14,6 +17,14 @@ defineProps<{
   recoverFile: (item: RecycleItem) => void
   permanentlyDelete: (item: RecycleItem) => void
 }>()
+
+function recover(row: RecycleRow) {
+  if ('hash' in row) props.recoverFile(row)
+}
+
+function permanentlyDelete(row: RecycleRow) {
+  if ('hash' in row) props.permanentlyDelete(row)
+}
 </script>
 
 <template>
@@ -35,7 +46,7 @@ defineProps<{
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="原始路径" min-width="220">
+    <el-table-column v-if="!inDirectory" label="原始路径" min-width="220">
       <template #default="{ row }">
         <span class="path-cell" :title="formatRecycleFullPath(row.path)">
           {{ formatRecycleLocation(row.path) }}
@@ -47,16 +58,16 @@ defineProps<{
         <span class="size-cell">{{ formatSize(row.size) }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="删除时间" width="180">
+    <el-table-column v-if="!inDirectory" label="删除时间" width="180">
       <template #default="{ row }">
-        <span class="time-cell">{{ formatDeletedTime(row.deletedAt) }}</span>
+        <span class="time-cell">{{ formatDeletedTime('deletedAt' in row ? row.deletedAt : '') }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="操作" width="140">
+    <el-table-column v-if="!inDirectory" label="操作" width="140">
       <template #default="{ row }">
         <div class="actions" @click.stop>
           <el-tooltip content="恢复" placement="top">
-            <el-button class="recycle-action-button" type="primary" link @click="recoverFile(row)">
+            <el-button class="recycle-action-button" type="primary" link @click="recover(row)">
               <el-icon><FolderOpened /></el-icon>
             </el-button>
           </el-tooltip>
@@ -74,7 +85,7 @@ defineProps<{
     <el-empty v-if="!loading && !rows.length" description="暂无数据" />
     <div
       v-for="row in rows"
-      :key="row.hash"
+      :key="('hash' in row ? row.hash : '') || row.path || row.name"
       class="card-item"
       @click="onRowClick(row)"
     >
@@ -86,17 +97,20 @@ defineProps<{
       </div>
       <div class="card-footer" @click.stop>
         <div class="card-meta card-meta-compact">
-          <span class="card-meta-value path-cell" :title="formatRecycleFullPath(row.path)">
-            {{ formatRecycleLocation(row.path) }}
-          </span>
-          <span class="card-meta-sep">·</span>
-          <span class="card-meta-value">{{ formatDeletedTime(row.deletedAt) }}</span>
+          <template v-if="!inDirectory">
+            <span class="card-meta-value path-cell" :title="formatRecycleFullPath(row.path)">
+              {{ formatRecycleLocation(row.path) }}
+            </span>
+            <span class="card-meta-sep">·</span>
+            <span class="card-meta-value">{{ formatDeletedTime('deletedAt' in row ? row.deletedAt : '') }}</span>
+          </template>
+          <span v-else class="card-meta-value">{{ formatSize(row.size) }}</span>
         </div>
         <div class="card-actions card-actions-inline">
-          <el-button class="recycle-mobile-action" size="small" circle type="primary" @click="recoverFile(row)">
+          <el-button v-if="!inDirectory" class="recycle-mobile-action" size="small" circle type="primary" @click="recover(row)">
             <el-icon><FolderOpened /></el-icon>
           </el-button>
-          <el-button class="recycle-mobile-action recycle-mobile-action-danger" size="small" circle type="danger" @click="permanentlyDelete(row)">
+          <el-button v-if="!inDirectory" class="recycle-mobile-action recycle-mobile-action-danger" size="small" circle type="danger" @click="permanentlyDelete(row)">
             <el-icon><Delete /></el-icon>
           </el-button>
         </div>

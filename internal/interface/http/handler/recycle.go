@@ -20,6 +20,31 @@ type RecycleHandler struct {
 	logger         *zap.Logger
 }
 
+func (h *RecycleHandler) HandleDirectory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	u, ok := middleware.GetUserFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	entries, err := h.recycleService.ListDirectory(r.Context(), u, r.URL.Query().Get("hash"), r.URL.Query().Get("path"))
+	if err != nil {
+		if errors.Is(err, auth.ErrAppScopeDenied) || errors.Is(err, auth.ErrAppScopeRequired) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]any{"items": entries}); err != nil {
+		h.logger.Error("failed to encode recycle directory response", zap.Error(err))
+	}
+}
+
 // NewRecycleHandler 创建回收站处理器
 func NewRecycleHandler(
 	recycleService *service.RecycleService,

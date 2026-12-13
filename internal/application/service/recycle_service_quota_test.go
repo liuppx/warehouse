@@ -62,6 +62,43 @@ func TestRecycleRemoveReleasesUsedSpace(t *testing.T) {
 	}
 }
 
+func TestRecycleListDirectoryAndRejectsTraversal(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	cfg := &config.Config{WebDAV: config.WebDAVConfig{Directory: rootDir}}
+	u := user.NewUser("alice", "alice")
+	u.Permissions = user.FullPermissions()
+	item := recycle.NewRecycleItem(u.ID, u.Username, "alice", "deleted", "/personal/deleted", true, 0)
+	recycleRepo := &memoryRecycleRepo{items: map[string]*recycle.RecycleItem{item.Hash: item}}
+	recyclePath := filepath.Join(rootDir, ".recycle", item.Hash+"_"+item.Name)
+	if err := os.MkdirAll(filepath.Join(recyclePath, "nested"), 0o755); err != nil {
+		t.Fatalf("mkdir recycle tree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(recyclePath, "nested", "file.txt"), []byte("content"), 0o644); err != nil {
+		t.Fatalf("write recycle file: %v", err)
+	}
+	svc := NewRecycleService(recycleRepo, nil, nil, cfg, zap.NewNop())
+
+	entries, err := svc.ListDirectory(context.Background(), u, item.Hash, "")
+	if err != nil {
+		t.Fatalf("list recycle directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "nested" || !entries[0].IsDir {
+		t.Fatalf("unexpected directory entries: %#v", entries)
+	}
+	entries, err = svc.ListDirectory(context.Background(), u, item.Hash, entries[0].Path)
+	if err != nil {
+		t.Fatalf("list nested recycle directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "file.txt" || entries[0].IsDir {
+		t.Fatalf("unexpected nested entries: %#v", entries)
+	}
+	if _, err := svc.ListDirectory(context.Background(), u, item.Hash, "../outside"); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+}
+
 type memoryRecycleRepo struct {
 	items map[string]*recycle.RecycleItem
 }

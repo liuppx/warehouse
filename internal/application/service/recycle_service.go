@@ -67,9 +67,101 @@ type ListOptions struct {
 // ListResponse 列表响应
 type ListResponse struct {
 	Items    []*RecycleItemResponse `json:"items"`
-	Total    int                   `json:"total"`
-	Page     int                   `json:"page"`
-	PageSize int                   `json:"pageSize"`
+	Total    int                    `json:"total"`
+	Page     int                    `json:"page"`
+	PageSize int                    `json:"pageSize"`
+}
+
+type RecycleDirectoryEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+	IsDir bool   `json:"isDir"`
+}
+
+// ListDirectory lists the immediate children of a deleted directory.
+func (s *RecycleService) ListDirectory(ctx context.Context, u *user.User, hash, relativePath string) ([]RecycleDirectoryEntry, error) {
+	item, err := s.recycleRepo.GetByHash(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if item.UserID != u.ID {
+		return nil, fmt.Errorf("permission denied: not your file")
+	}
+	if !item.IsDir {
+		return nil, fmt.Errorf("recycle item is not a directory")
+	}
+	if err := enforceAppScope(ctx, s.config, item.Path, "read"); err != nil {
+		return nil, err
+	}
+	scope, err := resolveAppScope(ctx, s.config)
+	if err != nil {
+		return nil, err
+	}
+
+	cleanRelative := filepath.Clean(filepath.FromSlash(relativePath))
+	if relativePath == "" || relativePath == "." {
+		cleanRelative = "."
+	} else if filepath.IsAbs(cleanRelative) || cleanRelative == ".." || strings.HasPrefix(cleanRelative, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("invalid directory path")
+	}
+	recyclePath, err := s.findRecyclePath(item)
+	if err != nil {
+		return nil, err
+	}
+	recycleBase, err := filepath.EvalSymlinks(s.getRecycleDir())
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.EvalSymlinks(recyclePath)
+	if err != nil {
+		return nil, err
+	}
+	if filepath.Dir(root) != recycleBase {
+		return nil, fmt.Errorf("invalid recycle directory")
+	}
+	directory := root
+	if cleanRelative != "." {
+		directory = filepath.Join(root, cleanRelative)
+	}
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return nil, err
+	}
+	if resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator)) {
+		return nil, fmt.Errorf("invalid directory path")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("path is not a directory")
+	}
+	entries, err := os.ReadDir(resolved)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]RecycleDirectoryEntry, 0, len(entries))
+	for _, entry := range entries {
+		entryInfo, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		entryPath := entry.Name()
+		if cleanRelative != "." {
+			entryPath = filepath.Join(cleanRelative, entryPath)
+		}
+		originalPath := strings.TrimSuffix(filepath.ToSlash(item.Path), "/")
+		if entryPath != "." {
+			originalPath += "/" + filepath.ToSlash(entryPath)
+		}
+		if scope.active && !scope.allowsAny(originalPath, "read") {
+			continue
+		}
+		result = append(result, RecycleDirectoryEntry{Name: entry.Name(), Path: filepath.ToSlash(entryPath), Size: entryInfo.Size(), IsDir: entryInfo.IsDir()})
+	}
+	return result, nil
 }
 
 // AddToRecycle 将文件添加到回收站

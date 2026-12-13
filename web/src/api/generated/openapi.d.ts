@@ -889,6 +889,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/webdav/recycle/directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出回收站目录内容 */
+        get: operations["listRecycleDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/webdav/recycle/recover": {
         parameters: {
             query?: never;
@@ -2033,6 +2050,13 @@ export interface components {
             /** Format: date-time */
             deletedAt: string;
             directory: string;
+            isDir: boolean;
+        };
+        RecycleDirectoryEntry: {
+            name: string;
+            path: string;
+            /** Format: int64 */
+            size: number;
             isDir: boolean;
         };
         RecycleList: {
@@ -3717,6 +3741,33 @@ export interface operations {
                     "application/json": components["schemas"]["RecycleList"];
                 };
             };
+            403: components["responses"]["PlainTextError"];
+        };
+    };
+    listRecycleDirectory: {
+        parameters: {
+            query: {
+                hash: string;
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 目录内容 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["RecycleDirectoryEntry"][];
+                    };
+                };
+            };
+            400: components["responses"]["PlainTextError"];
             403: components["responses"]["PlainTextError"];
         };
     };
