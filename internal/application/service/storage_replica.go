@@ -59,11 +59,7 @@ func (s *StorageReplica) Close() error {
 }
 
 func (s *StorageReplica) Handler() http.Handler {
-	auth := middleware.NewInternalAuthMiddleware(config.ReplicationConfig{
-		Enabled:          true,
-		SharedSecret:     s.cfg.Node.ForwardingSecret,
-		AllowedClockSkew: 30 * time.Second,
-	}, s.logger)
+	auth := middleware.NewInternalAuthMiddleware(s.cfg.Node.ForwardingSecret, 30*time.Second, s.logger)
 	return auth.Handle(http.HandlerFunc(s.serveSnapshot))
 }
 

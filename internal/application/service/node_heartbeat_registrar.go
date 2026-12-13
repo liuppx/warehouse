@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -12,6 +13,13 @@ import (
 )
 
 // NodeHeartbeatRegistrar periodically refreshes the local node registration row.
+const (
+	defaultClusterHeartbeatInterval = 5 * time.Second
+	defaultClusterNodeStaleness     = 15 * time.Second
+)
+
+var ErrReplicationPeerUnavailable = errors.New("replication peer is unavailable")
+
 type NodeHeartbeatRegistrar struct {
 	config   *config.Config
 	nodes    repository.ClusterNodeRepository
@@ -39,7 +47,7 @@ func (r *NodeHeartbeatRegistrar) Enabled() bool {
 	if r == nil || r.config == nil {
 		return false
 	}
-	return (r.config.Replication.Enabled || r.config.Node.Role == "cluster") &&
+	return r.config.Node.Role == "cluster" &&
 		strings.TrimSpace(r.config.Node.ID) != "" &&
 		strings.TrimSpace(r.config.Node.AdvertiseURL) != ""
 }

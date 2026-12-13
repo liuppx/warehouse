@@ -18,7 +18,7 @@ import (
 
 func runHAInitOwners(args []string) error {
 	flags := pflag.NewFlagSet("ha init-owners", pflag.ContinueOnError)
-	flags.StringP("config", "c", "", "Original active node configuration")
+	flags.StringP("config", "c", "", "Cluster node configuration")
 	apply := flags.Bool("apply", false, "Insert missing owners after rechecking all user directories")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -33,8 +33,8 @@ func runHAInitOwners(args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Node.Role != "active" || cfg.Node.ID == "" || cfg.Node.AdvertiseURL == "" {
-		return fmt.Errorf("run init-owners on the original active node using its registered node ID and advertise URL")
+	if cfg.Node.Role != "cluster" || cfg.Node.ID == "" || cfg.Node.AdvertiseURL == "" {
+		return fmt.Errorf("run init-owners on a registered cluster node using its node ID and advertise URL")
 	}
 	db, err := database.NewPostgresDB(cfg.Database)
 	if err != nil {
@@ -89,8 +89,8 @@ func initializeStorageOwners(ctx context.Context, db *sql.DB, cfg *config.Config
 	if err := tx.QueryRowContext(ctx, query, cfg.Node.ID).Scan(&role, &address); err != nil {
 		return result, err
 	}
-	if role != "active" || address != cfg.Node.AdvertiseURL {
-		return result, fmt.Errorf("original active registration does not match this configuration")
+	if role != "cluster" || address != cfg.Node.AdvertiseURL {
+		return result, fmt.Errorf("cluster node registration does not match this configuration")
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT u.id,u.directory,o.directory FROM users u LEFT JOIN cluster_storage_owners o ON u.id=o.owner_user_id ORDER BY u.id`)
 	if err != nil {

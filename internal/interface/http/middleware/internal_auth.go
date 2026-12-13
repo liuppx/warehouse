@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"go.uber.org/zap"
 )
 
@@ -24,17 +23,19 @@ const (
 
 // InternalAuthMiddleware authenticates internal service-to-service requests.
 type InternalAuthMiddleware struct {
-	config config.ReplicationConfig
-	logger *zap.Logger
-	now    func() time.Time
+	sharedSecret     string
+	allowedClockSkew time.Duration
+	logger           *zap.Logger
+	now              func() time.Time
 }
 
 // NewInternalAuthMiddleware creates a new internal auth middleware.
-func NewInternalAuthMiddleware(cfg config.ReplicationConfig, logger *zap.Logger) *InternalAuthMiddleware {
+func NewInternalAuthMiddleware(sharedSecret string, allowedClockSkew time.Duration, logger *zap.Logger) *InternalAuthMiddleware {
 	return &InternalAuthMiddleware{
-		config: cfg,
-		logger: logger,
-		now:    time.Now,
+		sharedSecret:     sharedSecret,
+		allowedClockSkew: allowedClockSkew,
+		logger:           logger,
+		now:              time.Now,
 	}
 }
 
@@ -55,8 +56,8 @@ func (m *InternalAuthMiddleware) Handle(next http.Handler) http.Handler {
 }
 
 func (m *InternalAuthMiddleware) validateRequest(r *http.Request) error {
-	if !m.config.Enabled {
-		return fmt.Errorf("internal replication is disabled")
+	if strings.TrimSpace(m.sharedSecret) == "" {
+		return fmt.Errorf("internal cluster secret is not configured")
 	}
 
 	nodeID := strings.TrimSpace(r.Header.Get(InternalNodeIDHeader))
@@ -73,7 +74,7 @@ func (m *InternalAuthMiddleware) validateRequest(r *http.Request) error {
 		return fmt.Errorf("invalid timestamp: %w", err)
 	}
 
-	if skew := m.now().Sub(timestamp); skew > m.config.AllowedClockSkew || skew < -m.config.AllowedClockSkew {
+	if skew := m.now().Sub(timestamp); skew > m.allowedClockSkew || skew < -m.allowedClockSkew {
 		return fmt.Errorf("timestamp skew exceeds allowed clock skew")
 	}
 
@@ -83,7 +84,7 @@ func (m *InternalAuthMiddleware) validateRequest(r *http.Request) error {
 	}
 
 	payloadHash := normalizedPayloadHash(r.Header.Get(InternalContentSHA256Header))
-	expected := SignInternalRequest(r.Method, r.URL.Path, nodeID, timestampRaw, payloadHash, m.config.SharedSecret)
+	expected := SignInternalRequest(r.Method, r.URL.Path, nodeID, timestampRaw, payloadHash, m.sharedSecret)
 	if !strings.EqualFold(signature, expected) {
 		return fmt.Errorf("signature mismatch")
 	}

@@ -113,83 +113,6 @@ func (l *Loader) overrideFromEnv(config *Config) {
 	if v, ok := os.LookupEnv("WEBDAV_NODE_REPLICA_DIRECTORY"); ok {
 		config.Node.ReplicaDirectory = v
 	}
-	if v := os.Getenv("WEBDAV_REPLICATION_ENABLED"); v != "" {
-		config.Replication.Enabled = parseEnvBool(v)
-	}
-	if v, ok := os.LookupEnv("WEBDAV_REPLICATION_FILE_VERSION_DIRECTORY"); ok {
-		config.Replication.FileVersionDirectory = v
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_SHARED_SECRET"); v != "" {
-		config.Replication.SharedSecret = v
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_ALLOWED_CLOCK_SKEW"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.AllowedClockSkew = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_DISPATCH_INTERVAL"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.DispatchInterval = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_REQUEST_TIMEOUT"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.RequestTimeout = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_BATCH_SIZE"); v != "" {
-		if size, err := strconv.Atoi(v); err == nil {
-			config.Replication.BatchSize = size
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RECONCILE_MAX_CONCURRENCY"); v != "" {
-		if count, err := strconv.Atoi(v); err == nil {
-			config.Replication.ReconcileMaxConcurrency = count
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RECONCILE_BANDWIDTH_LIMIT_BYTES_PER_SECOND"); v != "" {
-		if limit, err := strconv.ParseInt(v, 10, 64); err == nil {
-			config.Replication.ReconcileBandwidthLimitBPS = limit
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RETRY_BACKOFF_BASE"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.RetryBackoffBase = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_MAX_RETRY_BACKOFF"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.MaxRetryBackoff = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RECONCILE_AUTO_PAUSE_FAILURES"); v != "" {
-		if count, err := strconv.Atoi(v); err == nil {
-			config.Replication.ReconcileAutoPauseFailures = count
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_LIFECYCLE_CLEANUP_ENABLED"); v != "" {
-		config.Replication.LifecycleCleanupEnabled = parseEnvBool(v)
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_LIFECYCLE_CLEANUP_INTERVAL"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.LifecycleCleanupInterval = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_OUTBOX_RETENTION"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.OutboxRetention = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RECONCILE_ITEM_RETENTION"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.ReconcileItemRetention = d
-		}
-	}
-	if v := os.Getenv("WEBDAV_REPLICATION_RECONCILE_JOB_RETENTION"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			config.Replication.ReconcileJobRetention = d
-		}
-	}
 	if v := os.Getenv("WEBDAV_QUOTA_AUTO_RECONCILE_ENABLED"); v != "" {
 		config.Quota.AutoReconcileEnabled = parseEnvBool(v)
 	}
@@ -308,6 +231,9 @@ func parseEnvBool(value string) bool {
 // validate 验证配置
 func (l *Loader) validate(config *Config) error {
 	l.normalizeAdminAddresses(config)
+	if err := l.validateDeprecatedReplication(config); err != nil {
+		return fmt.Errorf("deprecated configuration: %w", err)
+	}
 	if err := validateSharedLoginState(config); err != nil {
 		return err
 	}
@@ -317,9 +243,6 @@ func (l *Loader) validate(config *Config) error {
 	}
 	if err := l.validateNode(config); err != nil {
 		return fmt.Errorf("node config: %w", err)
-	}
-	if err := l.validateReplication(config); err != nil {
-		return fmt.Errorf("replication config: %w", err)
 	}
 	if err := l.validateQuota(config); err != nil {
 		return fmt.Errorf("quota config: %w", err)
@@ -419,9 +342,9 @@ func (l *Loader) validateS3(config *Config) error {
 func (l *Loader) validateNode(config *Config) error {
 	role := strings.ToLower(strings.TrimSpace(config.Node.Role))
 	switch role {
-	case "", "active":
-		config.Node.Role = "active"
-	case "standby", "cluster":
+	case "", "standalone":
+		config.Node.Role = "standalone"
+	case "cluster":
 		config.Node.Role = role
 	default:
 		return fmt.Errorf("unsupported role %q", config.Node.Role)
@@ -462,9 +385,6 @@ func (l *Loader) validateNode(config *Config) error {
 		if err := ValidateClusterNodeURL(config.Node.AdvertiseURL); err != nil {
 			return err
 		}
-		if config.Replication.Enabled {
-			return errors.New("cluster role requires replication.enabled to be false")
-		}
 	}
 	return nil
 }
@@ -478,62 +398,10 @@ func ValidateClusterNodeURL(addr string) error {
 	return nil
 }
 
-func (l *Loader) validateReplication(config *Config) error {
-	replication := &config.Replication
-	replication.SharedSecret = strings.TrimSpace(replication.SharedSecret)
-	replication.FileVersionDirectory = strings.TrimSpace(replication.FileVersionDirectory)
-
-	if !replication.Enabled {
-		return nil
+func (l *Loader) validateDeprecatedReplication(config *Config) error {
+	if config.Replication.Enabled {
+		return errors.New("replication.enabled is no longer supported; use node.role: cluster for clustered storage replication")
 	}
-	if config.Node.ID == "" {
-		return errors.New("node.id is required when replication is enabled")
-	}
-	if replication.SharedSecret == "" {
-		return errors.New("replication.shared_secret is required when replication is enabled")
-	}
-	if replication.AllowedClockSkew <= 0 {
-		return errors.New("replication.allowed_clock_skew must be greater than zero")
-	}
-	if replication.DispatchInterval <= 0 {
-		return errors.New("replication.dispatch_interval must be greater than zero")
-	}
-	if replication.RequestTimeout <= 0 {
-		return errors.New("replication.request_timeout must be greater than zero")
-	}
-	if replication.BatchSize <= 0 {
-		return errors.New("replication.batch_size must be greater than zero")
-	}
-	if replication.ReconcileMaxConcurrency <= 0 {
-		return errors.New("replication.reconcile_max_concurrency must be greater than zero")
-	}
-	if replication.ReconcileBandwidthLimitBPS < 0 {
-		return errors.New("replication.reconcile_bandwidth_limit_bytes_per_second must be greater than or equal to zero")
-	}
-	if replication.RetryBackoffBase <= 0 {
-		return errors.New("replication.retry_backoff_base must be greater than zero")
-	}
-	if replication.MaxRetryBackoff < replication.RetryBackoffBase {
-		return errors.New("replication.max_retry_backoff must be greater than or equal to retry_backoff_base")
-	}
-	if replication.ReconcileAutoPauseFailures < 0 {
-		return errors.New("replication.reconcile_auto_pause_failures must be greater than or equal to zero")
-	}
-	if replication.LifecycleCleanupEnabled {
-		if replication.LifecycleCleanupInterval <= 0 {
-			return errors.New("replication.lifecycle_cleanup_interval must be greater than zero")
-		}
-		if replication.OutboxRetention <= 0 {
-			return errors.New("replication.outbox_retention must be greater than zero")
-		}
-		if replication.ReconcileItemRetention <= 0 {
-			return errors.New("replication.reconcile_item_retention must be greater than zero")
-		}
-		if replication.ReconcileJobRetention < replication.ReconcileItemRetention {
-			return errors.New("replication.reconcile_job_retention must be greater than or equal to reconcile_item_retention")
-		}
-	}
-
 	return nil
 }
 

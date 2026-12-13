@@ -53,11 +53,7 @@ type Container struct {
 	S3MultipartRepo               repository.S3MultipartRepository
 	S3ObjectMetadataRepo          repository.S3ObjectMetadataRepository
 	NotificationRepo              repository.NotificationRepository
-	ReplicationOutboxRepo         repository.ReplicationOutboxRepository
-	ReplicationOffsetRepo         repository.ReplicationOffsetRepository
-	ReconcileRepo                 repository.ReplicationReconcileRepository
 	ClusterNodeRepo               repository.ClusterNodeRepository
-	ClusterAssignmentRepo         repository.ClusterReplicationAssignmentRepository
 
 	// Services
 	QuotaService                quota.Service
@@ -65,13 +61,7 @@ type Container struct {
 	AssetSpaceManager           *assetspace.Manager
 	MutationRecorder            service.MutationRecorder
 	NodeHeartbeat               *service.NodeHeartbeatRegistrar
-	PeerResolver                service.ReplicationPeerResolver
-	AssignmentAllocator         *service.ReplicationAssignmentAllocator
-	ReplicationWorker           *service.ReplicationWorker
 	StorageReplica              *service.StorageReplica
-	replicationFileVersions     *service.ReplicationFileVersions
-	ReconcileScanner            *service.ReconcileScanner
-	ReplicationCleaner          *service.ReplicationLifecycleCleaner
 	WebDAVService               *service.WebDAVService
 	RecycleService              *service.RecycleService
 	ShareService                *service.ShareService
@@ -94,27 +84,26 @@ type Container struct {
 	ObjectService        *service.ObjectService
 
 	// Handlers
-	HealthHandler              *handler.HealthHandler
-	InternalReplicationHandler *handler.InternalReplicationHandler
-	Web3Handler                *handler.Web3Handler
-	IdentityHandler            *handler.IdentityHandler
-	EmailAuthHandler           *handler.EmailAuthHandler
-	AssetsHandler              *handler.AssetsHandler
-	AssetObjectHandler         *handler.AssetObjectHandler
-	AssetToolHandler           *handler.AssetToolHandler
-	WebDAVHandler              *handler.WebDAVHandler
-	QuotaHandler               *handler.QuotaHandler
-	UserHandler                *handler.UserHandler
-	AdminUserHandler           *handler.AdminUserHandler
-	RecycleHandler             *handler.RecycleHandler
-	ShareHandler               *handler.ShareHandler
-	ShareUserHandler           *handler.ShareUserHandler
-	WebDAVAccessKeyHandler     *handler.WebDAVAccessKeyHandler
-	GroupHandler               *handler.GroupHandler
-	NotificationHandler        *handler.NotificationHandler
-	S3CredentialHandler        *handler.S3CredentialHandler
-	UploadSessionHandler       *handler.UploadSessionHandler
-	ToolCredentialHandler      *handler.ToolCredentialHandler
+	HealthHandler          *handler.HealthHandler
+	Web3Handler            *handler.Web3Handler
+	IdentityHandler        *handler.IdentityHandler
+	EmailAuthHandler       *handler.EmailAuthHandler
+	AssetsHandler          *handler.AssetsHandler
+	AssetObjectHandler     *handler.AssetObjectHandler
+	AssetToolHandler       *handler.AssetToolHandler
+	WebDAVHandler          *handler.WebDAVHandler
+	QuotaHandler           *handler.QuotaHandler
+	UserHandler            *handler.UserHandler
+	AdminUserHandler       *handler.AdminUserHandler
+	RecycleHandler         *handler.RecycleHandler
+	ShareHandler           *handler.ShareHandler
+	ShareUserHandler       *handler.ShareUserHandler
+	WebDAVAccessKeyHandler *handler.WebDAVAccessKeyHandler
+	GroupHandler           *handler.GroupHandler
+	NotificationHandler    *handler.NotificationHandler
+	S3CredentialHandler    *handler.S3CredentialHandler
+	UploadSessionHandler   *handler.UploadSessionHandler
+	ToolCredentialHandler  *handler.ToolCredentialHandler
 
 	// HTTP
 	Router   *http.Router
@@ -337,11 +326,7 @@ func (c *Container) initRepositories() error {
 	// 站内消息仓储
 	c.NotificationRepo = repository.NewPostgresNotificationRepository(c.DB.DB)
 	// 复制仓储
-	c.ReplicationOutboxRepo = repository.NewPostgresReplicationOutboxRepository(c.DB.DB)
-	c.ReplicationOffsetRepo = repository.NewPostgresReplicationOffsetRepository(c.DB.DB)
-	c.ReconcileRepo = repository.NewPostgresReplicationReconcileRepository(c.DB.DB)
 	c.ClusterNodeRepo = repository.NewPostgresClusterNodeRepository(c.DB.DB)
-	c.ClusterAssignmentRepo = repository.NewPostgresClusterReplicationAssignmentRepository(c.DB.DB)
 
 	c.Logger.Info("using PostgreSQL user repository")
 	c.Logger.Info("repositories initialized")
@@ -362,29 +347,13 @@ func (c *Container) initServices() error {
 		c.QuotaService,
 		c.Logger,
 	)
-	c.PeerResolver = service.NewReplicationPeerResolver(c.Config, c.ClusterNodeRepo, c.ClusterAssignmentRepo)
 	c.NodeHeartbeat = service.NewNodeHeartbeatRegistrar(c.Config, c.ClusterNodeRepo, c.Logger)
-	c.AssignmentAllocator = service.NewReplicationAssignmentAllocator(c.Config, c.ClusterNodeRepo, c.ClusterAssignmentRepo, c.Logger)
-	if c.Config.Replication.Enabled && c.Config.Node.Role == "active" {
-		fileVersions, err := service.OpenReplicationFileVersions(c.Config.Replication.FileVersionDirectory, c.Config.WebDAV.Directory, c.Config.Node.ID)
-		if err != nil {
-			return err
-		}
-		c.replicationFileVersions = fileVersions
-	}
-	c.MutationRecorder = service.NewMutationRecorder(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.replicationFileVersions, c.Logger)
+	c.MutationRecorder = service.NewNoopMutationRecorder()
 	c.ObjectService.SetGuards(c.QuotaService, c.UserRepository, c.MutationRecorder)
 	c.ObjectService.SetShareReferences(c.Config, c.UserShareRepository, c.ShareRepository)
 	c.MultipartService = service.NewMultipartService(c.Config.WebDAV.Directory, c.S3MultipartRepo)
 	c.MultipartService.SetObjectService(c.ObjectService)
 	c.MultipartService.SetQuotaService(c.QuotaService)
-	c.ReplicationWorker = service.NewReplicationWorker(c.Config, c.ReplicationOutboxRepo, c.PeerResolver, c.replicationFileVersions, c.Logger)
-	reconcileScanner, err := service.NewReconcileScanner(c.Config.WebDAV.Directory)
-	if err != nil {
-		return fmt.Errorf("failed to create reconcile scanner: %w", err)
-	}
-	c.ReconcileScanner = reconcileScanner
-	c.ReplicationCleaner = service.NewReplicationLifecycleCleaner(c.Config, c.ReconcileRepo, c.Logger)
 
 	// WebDAV 服务
 	fileSystem := webdav.Dir(c.Config.WebDAV.Directory)
@@ -541,18 +510,6 @@ func (c *Container) initHandlers() error {
 	// 健康检查处理器
 	readinessChecker := apphealth.NewReadinessChecker(c.DB.DB, c.Config.WebDAV.Directory, c.sharedLoginState)
 	c.HealthHandler = handler.NewHealthHandler(c.Logger, readinessChecker)
-	if c.Config.Replication.Enabled {
-		c.InternalReplicationHandler = handler.NewInternalReplicationHandler(
-			c.Config,
-			c.Logger,
-			c.ReplicationOutboxRepo,
-			c.ReplicationOffsetRepo,
-			c.ReconcileRepo,
-			c.ReconcileScanner,
-			c.PeerResolver,
-			c.ClusterAssignmentRepo,
-		)
-	}
 
 	// 创建配额处理器
 	c.QuotaHandler = handler.NewQuotaHandler(c.QuotaService, c.Logger)
@@ -668,7 +625,6 @@ func (c *Container) initHTTP() error {
 		c.Config,
 		c.Authenticators,
 		c.HealthHandler,
-		c.InternalReplicationHandler,
 		c.Web3Handler,
 		c.IdentityHandler,
 		c.EmailAuthHandler,
@@ -733,9 +689,6 @@ func (c *Container) Close() error {
 		c.Logger.Info("closing container")
 	}
 	var versionCloseErr error
-	if c.replicationFileVersions != nil {
-		versionCloseErr = c.replicationFileVersions.Close()
-	}
 	if c.StorageReplica != nil {
 		versionCloseErr = c.StorageReplica.Close()
 	}

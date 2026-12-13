@@ -171,7 +171,7 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 		`ALTER TABLE IF EXISTS s3_credentials ADD COLUMN IF NOT EXISTS root_path TEXT NOT NULL DEFAULT '/'`,
 		`ALTER TABLE IF EXISTS s3_credentials ADD COLUMN IF NOT EXISTS permissions VARCHAR(40) NOT NULL DEFAULT 'read'`,
 
-		// S3 Multipart 上传会话和分片元数据；分片文件只存在 active 节点 staging 目录
+		// S3 Multipart 上传会话和分片元数据；分片文件只存在处理请求的节点 staging 目录
 		`CREATE TABLE IF NOT EXISTS s3_multipart_uploads (
 			id VARCHAR(100) PRIMARY KEY,
 			owner_user_id VARCHAR(50) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -320,70 +320,7 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			PRIMARY KEY (owner_user_id, member_id)
 		)`,
 
-		// 复制 outbox：active 记录文件变更，后台异步分发到 standby
-		`CREATE TABLE IF NOT EXISTS replication_outbox (
-			id BIGSERIAL PRIMARY KEY,
-			source_node_id TEXT NOT NULL,
-			target_node_id TEXT NOT NULL,
-			op TEXT NOT NULL,
-			path TEXT NULL,
-			from_path TEXT NULL,
-			to_path TEXT NULL,
-			is_dir BOOLEAN NOT NULL DEFAULT FALSE,
-			content_sha256 TEXT NULL,
-			file_size BIGINT NULL,
-			assignment_generation BIGINT NULL,
-			status TEXT NOT NULL DEFAULT 'pending',
-			attempt_count INT NOT NULL DEFAULT 0,
-			next_retry_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			last_error TEXT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			dispatched_at TIMESTAMP NULL
-		)`,
-
-		// 复制位点：记录 standby 已应用到哪个 outbox 序号
-		`CREATE TABLE IF NOT EXISTS replication_offsets (
-			source_node_id TEXT NOT NULL,
-			target_node_id TEXT NOT NULL,
-			assignment_generation BIGINT NULL,
-			last_applied_outbox_id BIGINT NOT NULL,
-			last_applied_at TIMESTAMP NOT NULL,
-			updated_at TIMESTAMP NOT NULL,
-			PRIMARY KEY (source_node_id, target_node_id)
-		)`,
-
-		// 历史补齐任务：记录每次 reconcile 运行情况
-		`CREATE TABLE IF NOT EXISTS replication_reconcile_jobs (
-			id BIGSERIAL PRIMARY KEY,
-			source_node_id TEXT NOT NULL,
-			target_node_id TEXT NOT NULL,
-			assignment_generation BIGINT NULL,
-			watermark_outbox_id BIGINT NOT NULL DEFAULT 0,
-			status TEXT NOT NULL,
-			scanned_items BIGINT NOT NULL DEFAULT 0,
-			pending_items BIGINT NOT NULL DEFAULT 0,
-			started_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			completed_at TIMESTAMP NULL,
-			last_error TEXT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-		)`,
-
-		// 历史补齐条目：记录任务扫描出的待补齐路径
-		`CREATE TABLE IF NOT EXISTS replication_reconcile_items (
-			id BIGSERIAL PRIMARY KEY,
-			job_id BIGINT NOT NULL REFERENCES replication_reconcile_jobs(id) ON DELETE CASCADE,
-			path TEXT NOT NULL,
-			is_dir BOOLEAN NOT NULL DEFAULT FALSE,
-			file_size BIGINT NULL,
-			modified_at TIMESTAMP NULL,
-			state TEXT NOT NULL DEFAULT 'pending',
-			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
-			UNIQUE(job_id, path)
-		)`,
-
-		// 共享控制面节点注册表：standby/active 通过数据库心跳注册，便于 peer 自动发现
+		// 共享控制面节点注册表：集群成员通过数据库心跳注册，供请求路由和副本发现
 		`CREATE TABLE IF NOT EXISTS cluster_nodes (
 			node_id TEXT PRIMARY KEY,
 			role TEXT NOT NULL,
@@ -391,24 +328,6 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			last_heartbeat_at TIMESTAMP NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT TIMEZONE('UTC', NOW()),
 			updated_at TIMESTAMP NOT NULL DEFAULT TIMEZONE('UTC', NOW())
-		)`,
-
-		// 共享控制面复制分配表：记录 active 与 standby 的正式 assignment。
-		// 当前阶段仅用于 schema 准备与运维观察，还未接管复制流量。
-		`CREATE TABLE IF NOT EXISTS cluster_replication_assignments (
-			id BIGSERIAL PRIMARY KEY,
-			active_node_id TEXT NOT NULL,
-			standby_node_id TEXT NOT NULL,
-			state TEXT NOT NULL,
-			generation BIGINT NOT NULL DEFAULT 1,
-			lease_expires_at TIMESTAMP NULL,
-			last_reconcile_job_id BIGINT NULL,
-			last_error TEXT NULL,
-			failure_count INTEGER NOT NULL DEFAULT 0,
-			next_retry_at TIMESTAMP NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT TIMEZONE('UTC', NOW()),
-			updated_at TIMESTAMP NOT NULL DEFAULT TIMEZONE('UTC', NOW()),
-			UNIQUE(active_node_id, standby_node_id)
 		)`,
 
 		`CREATE TABLE IF NOT EXISTS cluster_storage_owners (
@@ -454,16 +373,8 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 		)`,
 
 		// 补充分享表字段（兼容已存在表）
-		`ALTER TABLE replication_outbox ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
-		`ALTER TABLE replication_outbox ADD COLUMN IF NOT EXISTS file_version_id TEXT NULL`,
-		`ALTER TABLE replication_offsets ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
-		`ALTER TABLE replication_reconcile_jobs ADD COLUMN IF NOT EXISTS assignment_generation BIGINT NULL`,
 		`ALTER TABLE cluster_nodes ALTER COLUMN created_at SET DEFAULT TIMEZONE('UTC', NOW())`,
 		`ALTER TABLE cluster_nodes ALTER COLUMN updated_at SET DEFAULT TIMEZONE('UTC', NOW())`,
-		`ALTER TABLE cluster_replication_assignments ALTER COLUMN created_at SET DEFAULT TIMEZONE('UTC', NOW())`,
-		`ALTER TABLE cluster_replication_assignments ALTER COLUMN updated_at SET DEFAULT TIMEZONE('UTC', NOW())`,
-		`ALTER TABLE cluster_replication_assignments ADD COLUMN IF NOT EXISTS failure_count INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE cluster_replication_assignments ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMP NULL`,
 		`ALTER TABLE share_items ADD COLUMN IF NOT EXISTS view_count BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE share_items ADD COLUMN IF NOT EXISTS download_count BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE share_items ADD COLUMN IF NOT EXISTS mode VARCHAR(20) NOT NULL DEFAULT 'download'`,
@@ -571,32 +482,8 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			ON group_members(user_id, group_id, wallet_address)`,
 		`CREATE INDEX IF NOT EXISTS idx_group_member_aliases_member_id ON group_member_aliases(member_id)`,
 
-		// 复制 outbox 索引
-		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_pending
-			ON replication_outbox(source_node_id, target_node_id, status, next_retry_at, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_created
-			ON replication_outbox(source_node_id, target_node_id, created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_ordered_pending
-			ON replication_outbox(source_node_id, target_node_id, assignment_generation, id)
-			WHERE status IN ('pending', 'failed')`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_pair_ordered
-			ON replication_outbox(source_node_id, target_node_id, assignment_generation, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_outbox_live_file_versions
-			ON replication_outbox(source_node_id, file_version_id)
-			WHERE file_version_id IS NOT NULL AND status <> 'dispatched'`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_reconcile_jobs_pair
-			ON replication_reconcile_jobs(source_node_id, target_node_id, id DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_replication_reconcile_items_job_state
-			ON replication_reconcile_items(job_id, state, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_cluster_nodes_role_heartbeat
 			ON cluster_nodes(role, last_heartbeat_at DESC, node_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_cluster_replication_assignments_active
-			ON cluster_replication_assignments(active_node_id, updated_at DESC, id DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_cluster_replication_assignments_standby
-			ON cluster_replication_assignments(standby_node_id, updated_at DESC, id DESC)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cluster_replication_assignments_standby_effective
-			ON cluster_replication_assignments(standby_node_id)
-			WHERE state IN ('pending', 'reconciling', 'replicating', 'draining')`,
 
 		// 消息盒子索引
 		`CREATE INDEX IF NOT EXISTS idx_notifications_user_created

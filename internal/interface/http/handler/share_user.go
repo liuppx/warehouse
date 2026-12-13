@@ -125,7 +125,7 @@ func NewShareUserHandler(
 	logger *zap.Logger,
 ) *ShareUserHandler {
 	if mutationRecorder == nil {
-		mutationRecorder = service.NewMutationRecorder(nil, nil, nil, nil, nil)
+		mutationRecorder = service.NewNoopMutationRecorder()
 	}
 	return &ShareUserHandler{
 		shareUserService: shareUserService,

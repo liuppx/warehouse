@@ -20,7 +20,7 @@ func TestQuotaReconcilerRepairsDriftUsingActiveAndRecycleUsage(t *testing.T) {
 	rootDir := t.TempDir()
 	cfg := &config.Config{
 		Node: config.NodeConfig{
-			Role: "active",
+			Role: "standalone",
 		},
 		Quota: config.QuotaConfig{
 			AutoReconcileEnabled:  true,
@@ -78,7 +78,7 @@ func TestQuotaReconcilerDisabledOnStandby(t *testing.T) {
 
 	reconciler := NewQuotaReconciler(
 		&config.Config{
-			Node: config.NodeConfig{Role: "standby"},
+			Node: config.NodeConfig{Role: "cluster"},
 			Quota: config.QuotaConfig{
 				AutoReconcileEnabled:  true,
 				AutoReconcileInterval: 1,
@@ -91,7 +91,7 @@ func TestQuotaReconcilerDisabledOnStandby(t *testing.T) {
 	)
 
 	if reconciler.Enabled() {
-		t.Fatal("expected quota reconciler to be disabled on standby")
+		t.Fatal("expected quota reconciler to be disabled on cluster nodes")
 	}
 }
 
@@ -101,7 +101,7 @@ func TestQuotaReconcilerLogsNearLimitAndOverQuotaRisk(t *testing.T) {
 	rootDir := t.TempDir()
 	cfg := &config.Config{
 		Node: config.NodeConfig{
-			Role: "active",
+			Role: "standalone",
 		},
 		Quota: config.QuotaConfig{
 			AutoReconcileEnabled:  true,
@@ -175,7 +175,7 @@ func TestQuotaReconcilerLogsBatchSummary(t *testing.T) {
 	rootDir := t.TempDir()
 	cfg := &config.Config{
 		Node: config.NodeConfig{
-			Role: "active",
+			Role: "standalone",
 		},
 		Quota: config.QuotaConfig{
 			AutoReconcileEnabled:   true,

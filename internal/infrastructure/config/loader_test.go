@@ -101,96 +101,24 @@ func TestValidateWebDAVRequireExistingDirectory(t *testing.T) {
 	}
 }
 
-func TestValidateReplicationRequiresNodeIDAndSecret(t *testing.T) {
+func TestNodeRoleRejectsRetiredActiveStandbyRoles(t *testing.T) {
 	loader := NewLoader()
-	cfg := DefaultConfig()
-	cfg.Replication.Enabled = true
-
-	if err := loader.validateNode(cfg); err != nil {
-		t.Fatalf("validateNode failed: %v", err)
-	}
-	if err := loader.validateReplication(cfg); err == nil {
-		t.Fatalf("expected error when replication is enabled without node id and shared secret")
-	}
-}
-
-func TestValidateReplicationAcceptsStandbyRole(t *testing.T) {
-	loader := NewLoader()
-	cfg := DefaultConfig()
-	cfg.Node.ID = "node-b"
-	cfg.Node.Role = "standby"
-	cfg.Replication.Enabled = true
-	cfg.Replication.SharedSecret = "secret"
-	cfg.Replication.AllowedClockSkew = time.Minute
-
-	if err := loader.validateNode(cfg); err != nil {
-		t.Fatalf("expected standby role to be accepted, got: %v", err)
-	}
-	if err := loader.validateReplication(cfg); err != nil {
-		t.Fatalf("expected replication config to be valid, got: %v", err)
-	}
-}
-
-func TestValidateReplicationActiveAllowsDynamicPeerDiscovery(t *testing.T) {
-	loader := NewLoader()
-	cfg := DefaultConfig()
-	cfg.Node.ID = "node-a"
-	cfg.Node.Role = "active"
-	cfg.Replication.Enabled = true
-	cfg.Replication.SharedSecret = "secret"
-	cfg.Replication.AllowedClockSkew = time.Minute
-
-	if err := loader.validateNode(cfg); err != nil {
-		t.Fatalf("validateNode failed: %v", err)
-	}
-	if err := loader.validateReplication(cfg); err != nil {
-		t.Fatalf("expected dynamic peer discovery config to be valid, got: %v", err)
-	}
-}
-
-func TestValidateReplicationRejectsInvalidWorkerSettings(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(*Config)
-	}{
-		{
-			name: "batch size",
-			mutate: func(cfg *Config) {
-				cfg.Replication.BatchSize = 0
-			},
-		},
-		{
-			name: "reconcile max concurrency",
-			mutate: func(cfg *Config) {
-				cfg.Replication.ReconcileMaxConcurrency = 0
-			},
-		},
-		{
-			name: "reconcile bandwidth limit",
-			mutate: func(cfg *Config) {
-				cfg.Replication.ReconcileBandwidthLimitBPS = -1
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			loader := NewLoader()
+	for _, role := range []string{"active", "standby"} {
+		t.Run(role, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Node.ID = "node-a"
-			cfg.Node.Role = "active"
-			cfg.Replication.Enabled = true
-			cfg.Replication.SharedSecret = "secret"
-			cfg.Replication.AllowedClockSkew = time.Minute
-			tc.mutate(cfg)
-
-			if err := loader.validateNode(cfg); err != nil {
-				t.Fatalf("validateNode failed: %v", err)
-			}
-			if err := loader.validateReplication(cfg); err == nil {
-				t.Fatalf("expected invalid worker setting to be rejected")
+			cfg.Node.Role = role
+			if err := loader.validateNode(cfg); err == nil {
+				t.Fatalf("expected retired role %q to be rejected", role)
 			}
 		})
+	}
+}
+
+func TestLegacyReplicationEnabledIsRejected(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Replication.Enabled = true
+	if err := NewLoader().validate(cfg); err == nil || !strings.Contains(err.Error(), "replication.enabled is no longer supported") {
+		t.Fatalf("expected deprecated replication config to be rejected, got %v", err)
 	}
 }
 

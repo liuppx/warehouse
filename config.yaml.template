@@ -34,38 +34,18 @@ database:
 # Node Configuration
 node:
   id: ""
-  role: "active" # active, standby 或 cluster（试点）
+  role: "cluster" # 集群成员角色；负责节点和副本节点按每个用户的存储归属分配
   advertise_url: "" # 当前节点对其他实例暴露的 internal 基地址，例如 http://127.0.0.1:6065
-  login_node_id: "" # legacy 单节点登录路由配置，cluster 模式必须配置共享 Redis
+  login_node_id: "" # 可选，standalone 登录路由配置
   forwarding_secret: "" # cluster 节点共用，建议通过 WEBDAV_NODE_FORWARDING_SECRET 提供
   replica_directory: "" # 可选，cluster 节点独立于 webdav.directory 的本地副本目录
   replica_interval: 10s
   replica_timeout: 15m
 
-# Replication Configuration
-replication:
-  enabled: false
-  file_version_directory: "" # 可选，active 本地盘上独立于 webdav.directory 的版本留存目录
-  shared_secret: ""      # active / standby 之间 internal 调用使用的共享密钥
-  allowed_clock_skew: 30s
-  dispatch_interval: 2s
-  request_timeout: 30s
-  batch_size: 32
-  reconcile_max_concurrency: 1
-  reconcile_bandwidth_limit_bytes_per_second: 0 # 0 表示不限速；多 standby 补历史时可按 active 出口带宽设置
-  retry_backoff_base: 2s   # outbox 重试与 assignment error 自动恢复都会复用这组退避参数
-  max_retry_backoff: 5m
-  reconcile_auto_pause_failures: 3  # 连续 reconcile 失败达到阈值后自动切到 paused；设为 0 表示关闭自动暂停
-  lifecycle_cleanup_enabled: true
-  lifecycle_cleanup_interval: 24h  # 只在 active 节点运行，启动时先执行一轮
-  outbox_retention: 168h           # 只清理已不属于当前 assignment generation 的历史事件
-  reconcile_item_retention: 168h   # 终态 reconcile item 明细保留 7 天
-  reconcile_job_retention: 720h    # job 摘要保留 30 天，且不得短于 item 保留期
-
 # Quota Configuration
 quota:
   auto_reconcile_enabled: true  # 是否开启后台自动额度对账；默认打开
-  auto_reconcile_interval: 6h   # 自动对账周期；只在非 standby 节点运行，启动时也会先执行一轮
+  auto_reconcile_interval: 6h   # 单机模式的自动对账周期；集群模式停用该全盘扫描
   auto_reconcile_batch_size: 100 # 每批扫描用户数；用于控制单轮对账资源占用
   auto_reconcile_batch_pause: 0s # 批间暂停；0 表示不额外暂停
   notification_threshold_percent: 80 # 用户额度使用率达到该百分比后生成站内通知并触发 Node 邮件通知

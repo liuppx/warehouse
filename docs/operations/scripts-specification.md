@@ -9,7 +9,7 @@
 | `config_backup.sh` | 备份当前部署目录下的配置文件，并生成加密压缩包 | `bash scripts/config_backup.sh` |
 | `upgrade.sh` | 通过 `copy-config` 阶段把当前版本的 `config.yaml` 复制到目标版本目录，并执行其他升级钩子 | `bash scripts/upgrade.sh copy-config <current-dir> <target-dir>` |
 | `health-check.sh` | 执行 Warehouse 存活、就绪和依赖健康检查 | `bash scripts/health-check.sh --level readiness` |
-| `local.sh` | 基于现有 `config.yaml` 生成本地双实例复制调试配置并启动服务 | `bash scripts/local.sh active` |
+| `local.sh` | 使用指定配置启动本地 Warehouse 单实例 | `bash scripts/local.sh [config.yaml]` |
 | `merge.sh` | 同步分支、推送当前分支并辅助创建 GitHub Pull Request | `bash scripts/merge.sh` |
 | `mount_davfs.sh` | 挂载或配置 WebDAV 目录到本地文件系统 | `bash scripts/mount_davfs.sh mount <url> <mount_point> <username> [password]` |
 | `package.sh` | 构建前端和后端产物，并生成发布安装包 | `bash scripts/package.sh [vX.Y.Z]` |
@@ -97,18 +97,10 @@ bash scripts/health-check.sh --base-url http://localhost:6065 --timeout 10
 
 ```bash
 bash scripts/local.sh
-bash scripts/local.sh active
-bash scripts/local.sh standby
+bash scripts/local.sh config.yaml
 ```
 
-说明：
-
-- 默认启动 `active`。
-- 生成配置文件到 `.tmp/active.yaml` 或 `.tmp/standby.yaml`。
-- 数据目录分别使用 `.tmp/active/data` 和 `.tmp/standby/data`。
-- 可通过环境变量 `ACTIVE_PORT`、`STANDBY_PORT`、`INTERNAL_SHARED_SECRET` 覆盖默认值。
-- 需要先准备项目根目录下的 `config.yaml`。
-- 依赖 `go` 和 `awk`。
+`local.sh` 直接使用仓库中的 `config.yaml` 启动单实例，也可以传入其他配置文件路径。它不再生成 active/standby 双实例复制配置。
 
 ## `merge.sh`
 
@@ -247,48 +239,3 @@ bash scripts/test.sh --suite all --format junit --output test-report.xml
 - `2`：命令行参数错误。
 - `3`：依赖命令缺失或测试框架执行异常。
 - `4`：测试超时。
-
-## `fix_control_plane_timestamps.sql`
-
-用于修复历史控制面数据中因 UTC 规范化前写入导致的本地时区残留问题。
-
-用法：
-
-```bash
-psql "$DATABASE_URL" -v source_tz='Asia/Shanghai' -f scripts/fix_control_plane_timestamps.sql
-```
-
-修复范围：
-
-- `cluster_nodes.created_at`
-- `cluster_nodes.updated_at`
-- `cluster_replication_assignments.created_at`
-- `cluster_replication_assignments.updated_at`
-
-说明：
-
-- 默认源时区为 `Asia/Shanghai`。
-- 只更新明显存在时区偏移的历史行。
-- `lease_expires_at` 和 `last_heartbeat_at` 被视作 UTC 基准。
-- 脚本开启 `ON_ERROR_STOP`，执行异常时会停止。
-
-## 配置模板
-
-### `backup.conf.template`
-
-`config_backup.sh` 的配置模板。使用时复制为 `/data/<module>/backup.conf`。
-
-可配置项：
-
-- `BACKUP_CONF_FLAG`：是否启用备份，取值为 `True` 或 `False`。
-- `BACKUP_CONF_PREFIX`：备份文件名前缀，可为空。
-- `BACKUP_CONF_SUFFIX`：备份文件名后缀，默认 `.conf.tar.gz.gpg`。
-
-### `.passphrase-file.template`
-
-`config_backup.sh` 使用的 GPG 口令文件模板。使用时复制为 `/data/<module>/.passphrase-file`，并写入实际加密口令。
-
-注意：
-
-- 实际口令文件不应提交到 Git。
-- 生产环境应限制该文件的访问权限。

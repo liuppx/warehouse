@@ -67,25 +67,10 @@ type NodeConfig struct {
 	ReplicaTimeout   time.Duration `yaml:"replica_timeout"`
 }
 
-// ReplicationConfig active / standby 复制配置
+// ReplicationConfig only retains the deprecated enabled flag so obsolete
+// configurations fail explicitly instead of silently starting without replication.
 type ReplicationConfig struct {
-	Enabled                    bool          `yaml:"enabled"`
-	FileVersionDirectory       string        `yaml:"file_version_directory"`
-	SharedSecret               string        `yaml:"shared_secret"`
-	AllowedClockSkew           time.Duration `yaml:"allowed_clock_skew"`
-	DispatchInterval           time.Duration `yaml:"dispatch_interval"`
-	RequestTimeout             time.Duration `yaml:"request_timeout"`
-	BatchSize                  int           `yaml:"batch_size"`
-	ReconcileMaxConcurrency    int           `yaml:"reconcile_max_concurrency"`
-	ReconcileBandwidthLimitBPS int64         `yaml:"reconcile_bandwidth_limit_bytes_per_second"`
-	RetryBackoffBase           time.Duration `yaml:"retry_backoff_base"`
-	MaxRetryBackoff            time.Duration `yaml:"max_retry_backoff"`
-	ReconcileAutoPauseFailures int           `yaml:"reconcile_auto_pause_failures"`
-	LifecycleCleanupEnabled    bool          `yaml:"lifecycle_cleanup_enabled"`
-	LifecycleCleanupInterval   time.Duration `yaml:"lifecycle_cleanup_interval"`
-	OutboxRetention            time.Duration `yaml:"outbox_retention"`
-	ReconcileItemRetention     time.Duration `yaml:"reconcile_item_retention"`
-	ReconcileJobRetention      time.Duration `yaml:"reconcile_job_retention"`
+	Enabled bool `yaml:"enabled"`
 }
 
 // QuotaConfig 配额后台巡检配置
@@ -235,25 +220,9 @@ func DefaultConfig() *Config {
 			MaxLifetime:  5 * time.Minute,
 		},
 		Node: NodeConfig{
-			Role: "active",
+			Role: "standalone",
 		},
-		Replication: ReplicationConfig{
-			Enabled:                    false,
-			AllowedClockSkew:           30 * time.Second,
-			DispatchInterval:           2 * time.Second,
-			RequestTimeout:             30 * time.Second,
-			BatchSize:                  32,
-			ReconcileMaxConcurrency:    1,
-			ReconcileBandwidthLimitBPS: 0,
-			RetryBackoffBase:           2 * time.Second,
-			MaxRetryBackoff:            5 * time.Minute,
-			ReconcileAutoPauseFailures: 3,
-			LifecycleCleanupEnabled:    true,
-			LifecycleCleanupInterval:   24 * time.Hour,
-			OutboxRetention:            7 * 24 * time.Hour,
-			ReconcileItemRetention:     7 * 24 * time.Hour,
-			ReconcileJobRetention:      30 * 24 * time.Hour,
-		},
+		Replication: ReplicationConfig{Enabled: false},
 		Quota: QuotaConfig{
 			AutoReconcileEnabled:         false,
 			AutoReconcileInterval:        6 * time.Hour,

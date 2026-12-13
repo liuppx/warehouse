@@ -35,12 +35,12 @@ func TestPostgresClusterNodeRepositoryUpsertHeartbeat(t *testing.T) {
 			updated_at = TIMEZONE('UTC', NOW())
 		RETURNING created_at, updated_at
 	`)).
-		WithArgs("node-b", "standby", "http://127.0.0.1:6066", lastHeartbeatAt).
+		WithArgs("node-b", "cluster", "http://127.0.0.1:6066", lastHeartbeatAt).
 		WillReturnRows(sqlmock.NewRows([]string{"created_at", "updated_at"}).AddRow(createdAt, updatedAt))
 
 	node := &cluster.Node{
 		NodeID:          "node-b",
-		Role:            "standby",
+		Role:            "cluster",
 		AdvertiseURL:    "http://127.0.0.1:6066",
 		LastHeartbeatAt: lastHeartbeatAt,
 	}
@@ -73,12 +73,12 @@ func TestPostgresClusterNodeRepositoryListByRole(t *testing.T) {
 		WHERE role = $1
 		ORDER BY last_heartbeat_at DESC, node_id ASC
 	`)).
-		WithArgs("standby").
+		WithArgs("cluster").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"node_id", "role", "advertise_url", "last_heartbeat_at", "created_at", "updated_at",
-		}).AddRow("node-b", "standby", "http://127.0.0.1:6066", lastHeartbeatAt, createdAt, updatedAt))
+		}).AddRow("node-b", "cluster", "http://127.0.0.1:6066", lastHeartbeatAt, createdAt, updatedAt))
 
-	nodes, err := repo.ListByRole(context.Background(), "standby")
+	nodes, err := repo.ListByRole(context.Background(), "cluster")
 	if err != nil {
 		t.Fatalf("ListByRole: %v", err)
 	}

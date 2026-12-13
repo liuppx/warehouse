@@ -66,8 +66,7 @@ func (r *QuotaReconciler) Enabled() bool {
 	if r.config.Quota.AutoReconcileInterval <= 0 {
 		return false
 	}
-	role := strings.ToLower(strings.TrimSpace(r.config.Node.Role))
-	return role != "standby" && role != "cluster"
+	return r.config.Node.Role == "standalone"
 }
 
 // Run starts the periodic quota reconciliation loop until ctx is canceled.

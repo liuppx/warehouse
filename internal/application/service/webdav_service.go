@@ -311,7 +311,7 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err := s.recordMutation(r.Context(), userDir, r); err != nil {
-				if s.handleMutationRecordError("write mutation skipped because no standby is currently available",
+				if s.handleMutationRecordError("write mutation tracking failed",
 					err,
 					zap.String("username", u.Username),
 					zap.String("method", r.Method),
@@ -416,7 +416,7 @@ func (s *WebDAVService) handleDeleteWithRecycle(w http.ResponseWriter, r *http.R
 				return
 			}
 			if err := s.mutationRecorder.RemovePath(r.Context(), fullPath, info.IsDir()); err != nil {
-				if s.handleMutationRecordError("fallback delete mutation skipped because no standby is currently available",
+				if s.handleMutationRecordError("fallback delete mutation tracking failed",
 					err,
 					zap.String("username", u.Username),
 					zap.String("path", r.URL.Path),
@@ -472,7 +472,7 @@ func (s *WebDAVService) handleDirectDelete(
 			return
 		}
 		if err := s.mutationRecorder.RemovePath(r.Context(), fullPath, isDir); err != nil {
-			if s.handleMutationRecordError("hard delete mutation skipped because no standby is currently available",
+			if s.handleMutationRecordError("hard delete mutation tracking failed",
 				err,
 				zap.String("username", u.Username),
 				zap.String("path", r.URL.Path),
@@ -587,7 +587,7 @@ func (s *WebDAVService) moveToRecycle(ctx context.Context, u *user.User, relativ
 		// 不返回错误，因为文件已经移动了
 	}
 	if err := s.mutationRecorder.EnsureDir(ctx, s.recycleDir); err != nil {
-		if s.handleMutationRecordError("recycle directory replication ensure skipped because no standby is currently available",
+		if s.handleMutationRecordError("recycle directory tracking failed",
 			err,
 			zap.String("username", u.Username),
 			zap.String("recycle_dir", s.recycleDir),
@@ -596,7 +596,7 @@ func (s *WebDAVService) moveToRecycle(ctx context.Context, u *user.User, relativ
 		}
 	}
 	if err := s.mutationRecorder.MovePath(ctx, fullPath, recyclePath, isDir); err != nil {
-		if s.handleMutationRecordError("recycle move replication event skipped because no standby is currently available",
+		if s.handleMutationRecordError("recycle move tracking failed",
 			err,
 			zap.String("username", u.Username),
 			zap.String("from_path", fullPath),

@@ -13,33 +13,32 @@ import (
 
 // Router HTTP 路由器
 type Router struct {
-	config                     *config.Config
-	authenticators             []auth.Authenticator
-	healthHandler              *handler.HealthHandler
-	internalReplicationHandler *handler.InternalReplicationHandler
-	web3Handler                *handler.Web3Handler
-	identityHandler            *handler.IdentityHandler
-	emailAuthHandler           *handler.EmailAuthHandler
-	assetsHandler              *handler.AssetsHandler
-	assetObjectHandler         *handler.AssetObjectHandler
-	assetToolHandler           *handler.AssetToolHandler
-	webdavHandler              *handler.WebDAVHandler
-	quotaHandler               *handler.QuotaHandler
-	userHandler                *handler.UserHandler
-	adminUserHandler           *handler.AdminUserHandler
-	recycleHandler             *handler.RecycleHandler
-	shareHandler               *handler.ShareHandler
-	shareUserHandler           *handler.ShareUserHandler
-	webdavAccessKeyHandler     *handler.WebDAVAccessKeyHandler
-	groupHandler               *handler.GroupHandler
-	notificationHandler        *handler.NotificationHandler
-	s3CredentialHandler        *handler.S3CredentialHandler
-	uploadSessionHandler       *handler.UploadSessionHandler
-	toolCredentialHandler      *handler.ToolCredentialHandler
-	logger                     *zap.Logger
-	storageOwners              *middleware.StorageOwnerRouter
-	forwardedS3                http.Handler
-	storageReplica             http.Handler
+	config                 *config.Config
+	authenticators         []auth.Authenticator
+	healthHandler          *handler.HealthHandler
+	web3Handler            *handler.Web3Handler
+	identityHandler        *handler.IdentityHandler
+	emailAuthHandler       *handler.EmailAuthHandler
+	assetsHandler          *handler.AssetsHandler
+	assetObjectHandler     *handler.AssetObjectHandler
+	assetToolHandler       *handler.AssetToolHandler
+	webdavHandler          *handler.WebDAVHandler
+	quotaHandler           *handler.QuotaHandler
+	userHandler            *handler.UserHandler
+	adminUserHandler       *handler.AdminUserHandler
+	recycleHandler         *handler.RecycleHandler
+	shareHandler           *handler.ShareHandler
+	shareUserHandler       *handler.ShareUserHandler
+	webdavAccessKeyHandler *handler.WebDAVAccessKeyHandler
+	groupHandler           *handler.GroupHandler
+	notificationHandler    *handler.NotificationHandler
+	s3CredentialHandler    *handler.S3CredentialHandler
+	uploadSessionHandler   *handler.UploadSessionHandler
+	toolCredentialHandler  *handler.ToolCredentialHandler
+	logger                 *zap.Logger
+	storageOwners          *middleware.StorageOwnerRouter
+	forwardedS3            http.Handler
+	storageReplica         http.Handler
 }
 
 func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, replica http.Handler) {
@@ -54,7 +53,6 @@ func NewRouter(
 	cfg *config.Config,
 	authenticators []auth.Authenticator,
 	healthHandler *handler.HealthHandler,
-	internalReplicationHandler *handler.InternalReplicationHandler,
 	web3Handler *handler.Web3Handler,
 	identityHandler *handler.IdentityHandler,
 	emailAuthHandler *handler.EmailAuthHandler,
@@ -77,30 +75,29 @@ func NewRouter(
 	logger *zap.Logger,
 ) *Router {
 	return &Router{
-		config:                     cfg,
-		authenticators:             authenticators,
-		healthHandler:              healthHandler,
-		internalReplicationHandler: internalReplicationHandler,
-		web3Handler:                web3Handler,
-		identityHandler:            identityHandler,
-		emailAuthHandler:           emailAuthHandler,
-		assetsHandler:              assetsHandler,
-		assetObjectHandler:         assetObjectHandler,
-		assetToolHandler:           assetToolHandler,
-		webdavHandler:              webdavHandler,
-		quotaHandler:               quotaHandler,
-		userHandler:                userHandler,
-		adminUserHandler:           adminUserHandler,
-		recycleHandler:             recycleHandler,
-		shareHandler:               shareHandler,
-		shareUserHandler:           shareUserHandler,
-		webdavAccessKeyHandler:     webdavAccessKeyHandler,
-		groupHandler:               groupHandler,
-		notificationHandler:        notificationHandler,
-		s3CredentialHandler:        s3CredentialHandler,
-		uploadSessionHandler:       uploadSessionHandler,
-		toolCredentialHandler:      toolCredentialHandler,
-		logger:                     logger,
+		config:                 cfg,
+		authenticators:         authenticators,
+		healthHandler:          healthHandler,
+		web3Handler:            web3Handler,
+		identityHandler:        identityHandler,
+		emailAuthHandler:       emailAuthHandler,
+		assetsHandler:          assetsHandler,
+		assetObjectHandler:     assetObjectHandler,
+		assetToolHandler:       assetToolHandler,
+		webdavHandler:          webdavHandler,
+		quotaHandler:           quotaHandler,
+		userHandler:            userHandler,
+		adminUserHandler:       adminUserHandler,
+		recycleHandler:         recycleHandler,
+		shareHandler:           shareHandler,
+		shareUserHandler:       shareUserHandler,
+		webdavAccessKeyHandler: webdavAccessKeyHandler,
+		groupHandler:           groupHandler,
+		notificationHandler:    notificationHandler,
+		s3CredentialHandler:    s3CredentialHandler,
+		uploadSessionHandler:   uploadSessionHandler,
+		toolCredentialHandler:  toolCredentialHandler,
+		logger:                 logger,
 	}
 }
 
@@ -148,14 +145,6 @@ func (r *Router) Setup() http.Handler {
 	if r.storageOwners != nil {
 		r.setupClusterStorage(mux)
 		return r.applyMiddlewares(r.storageOwners.HandleHTTP(mux, r.forwardedS3))
-	}
-	if r.internalReplicationHandler != nil {
-		mux.Handle("/api/v1/internal/replication/fs/apply", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFSApply)))
-		mux.Handle("/api/v1/internal/replication/file", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleFileApply)))
-		mux.Handle("/api/v1/internal/replication/status", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleStatus)))
-		mux.Handle("/api/v1/internal/replication/bootstrap/mark", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleBootstrapMark)))
-		mux.Handle("/api/v1/internal/replication/reconcile/start", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileStart)))
-		mux.Handle("/api/v1/internal/replication/reconcile/apply-batch", r.createInternalHandler(http.HandlerFunc(r.internalReplicationHandler.HandleReconcileApplyBatch)))
 	}
 
 	// API 路由（需要认证）
@@ -308,12 +297,6 @@ func (r *Router) createAdminHandler(handler http.Handler) http.Handler {
 	adminMiddleware := middleware.NewAdminMiddleware(r.config.Security.AdminAddresses, r.logger)
 	authMiddleware := middleware.NewAuthMiddleware(r.authenticators, true, r.config.WebDAV.Prefix, r.logger)
 	return authMiddleware.Handle(adminMiddleware.Handle(handler))
-}
-
-// createInternalHandler creates handlers used only for internal service-to-service traffic.
-func (r *Router) createInternalHandler(handler http.Handler) http.Handler {
-	internalMiddleware := middleware.NewInternalAuthMiddleware(r.config.Replication, r.logger)
-	return internalMiddleware.Handle(handler)
 }
 
 // applyMiddlewares 应用全局中间件

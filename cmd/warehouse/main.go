@@ -116,29 +116,17 @@ func runServer(args []string) {
 	if c.NodeHeartbeat != nil && c.NodeHeartbeat.Enabled() {
 		startBackground(c.NodeHeartbeat.Run)
 	}
-	if c.AssignmentAllocator != nil && c.AssignmentAllocator.Enabled() {
-		startBackground(c.AssignmentAllocator.Run)
-	}
-	if c.ReplicationWorker != nil && c.ReplicationWorker.Enabled() {
-		startBackground(c.ReplicationWorker.Run)
-	}
 	if c.StorageReplica != nil {
 		startBackground(c.StorageReplica.Run)
-	}
-	if c.ReplicationCleaner != nil && c.ReplicationCleaner.Enabled() {
-		startBackground(c.ReplicationCleaner.Run)
 	}
 	if c.QuotaReconciler != nil && c.QuotaReconciler.Enabled() {
 		startBackground(c.QuotaReconciler.Run)
 	}
-	if c.MultipartService != nil && (c.Config.Node.Role == "active" || c.Config.Node.Role == "cluster") {
+	if c.MultipartService != nil && (c.Config.Node.Role == "standalone" || c.Config.Node.Role == "cluster") {
 		startBackground(c.MultipartService.Run)
 	}
-	if c.UploadSessionService != nil && (c.Config.Node.Role == "active" || c.Config.Node.Role == "cluster") {
+	if c.UploadSessionService != nil && (c.Config.Node.Role == "standalone" || c.Config.Node.Role == "cluster") {
 		startBackground(c.UploadSessionService.Run)
-	}
-	if c.InternalReplicationHandler != nil {
-		startBackground(c.InternalReplicationHandler.RunAutoReconcile)
 	}
 	backgroundDone := make(chan struct{})
 	go func() {
@@ -312,8 +300,8 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println("  warehouse --version")
 	fmt.Println()
 	fmt.Println("  # Show HA status")
-	fmt.Println("  warehouse ha status -c config.yaml")
-	fmt.Println("  warehouse ha cleanup history -c config.yaml --dry-run")
+	fmt.Println("  warehouse ha init-owners -c config.yaml [--apply]")
+	fmt.Println("  warehouse ha promote-replica -c config.yaml --owner-id ID --source-node ID --epoch N --source-stopped")
 	fmt.Println()
 	fmt.Println("  # Check quota drift for one user")
 	fmt.Println("  warehouse quota check -c config.yaml --username alice")
@@ -390,12 +378,6 @@ func printStartupInfo(c *container.Container) {
 		zap.String("id", c.Config.Node.ID),
 		zap.String("role", c.Config.Node.Role),
 		zap.String("advertise_url", c.Config.Node.AdvertiseURL))
-	c.Logger.Info("replication",
-		zap.Bool("enabled", c.Config.Replication.Enabled),
-		zap.Duration("dispatch_interval", c.Config.Replication.DispatchInterval),
-		zap.Duration("request_timeout", c.Config.Replication.RequestTimeout),
-		zap.Int("batch_size", c.Config.Replication.BatchSize),
-		zap.Bool("worker_enabled", c.ReplicationWorker != nil && c.ReplicationWorker.Enabled()))
 
 	// Web3 信息
 	c.Logger.Info("web3",
