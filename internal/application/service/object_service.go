@@ -46,6 +46,7 @@ type ObjectWriteOptions struct {
 	CreateOnly     bool
 	ETag           string
 	ContentType    string
+	BeforePublish  func() (func(), error)
 }
 
 var (
@@ -140,35 +141,6 @@ func (s *ObjectService) putForUserWithOptions(ctx context.Context, owner *user.U
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	unlock := s.lockPath(fullPath)
-	defer unlock()
-	var oldSize int64
-	if stat, statErr := os.Stat(fullPath); statErr == nil && !stat.IsDir() {
-		oldSize = stat.Size()
-		if options.CreateOnly {
-			matches, matchErr := fileMatchesSHA256(fullPath, options.ExpectedSHA256)
-			if matchErr != nil {
-				return ObjectInfo{}, matchErr
-			}
-			if matches {
-				return s.statObject(ctx, owner.Directory, bucket, key, fullPath, nil)
-			}
-			return ObjectInfo{}, ErrObjectAlreadyExists
-		}
-		if expected := normalizeETag(options.ExpectedETag); expected != "" {
-			current, infoErr := s.statObject(ctx, owner.Directory, bucket, key, fullPath, nil)
-			if infoErr != nil {
-				return ObjectInfo{}, infoErr
-			}
-			if normalizeETag(current.ETag) != expected {
-				return ObjectInfo{}, ErrObjectPreconditionFailed
-			}
-		}
-	} else if statErr != nil && !os.IsNotExist(statErr) {
-		return ObjectInfo{}, statErr
-	} else if normalizeETag(options.ExpectedETag) != "" {
-		return ObjectInfo{}, ErrObjectPreconditionFailed
-	}
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		return ObjectInfo{}, err
 	}
@@ -188,6 +160,52 @@ func (s *ObjectService) putForUserWithOptions(ctx context.Context, owner *user.U
 	if err := validateChecksum(options.ExpectedMD5, md5Hash, options.ExpectedSHA256, sha256Hash, options.ExpectedCRC32, crc32Hash); err != nil {
 		tmp.Abort()
 		return ObjectInfo{}, err
+	}
+	if options.BeforePublish != nil {
+		release, err := options.BeforePublish()
+		if err != nil {
+			tmp.Abort()
+			return ObjectInfo{}, err
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+	unlock := s.lockPath(fullPath)
+	defer unlock()
+	var oldSize int64
+	if stat, statErr := os.Stat(fullPath); statErr == nil && !stat.IsDir() {
+		oldSize = stat.Size()
+		if options.CreateOnly {
+			matches, matchErr := fileMatchesSHA256(fullPath, options.ExpectedSHA256)
+			if matchErr != nil {
+				tmp.Abort()
+				return ObjectInfo{}, matchErr
+			}
+			if matches {
+				tmp.Abort()
+				return s.statObject(ctx, owner.Directory, bucket, key, fullPath, nil)
+			}
+			tmp.Abort()
+			return ObjectInfo{}, ErrObjectAlreadyExists
+		}
+		if expected := normalizeETag(options.ExpectedETag); expected != "" {
+			current, infoErr := s.statObject(ctx, owner.Directory, bucket, key, fullPath, nil)
+			if infoErr != nil {
+				tmp.Abort()
+				return ObjectInfo{}, infoErr
+			}
+			if normalizeETag(current.ETag) != expected {
+				tmp.Abort()
+				return ObjectInfo{}, ErrObjectPreconditionFailed
+			}
+		}
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		tmp.Abort()
+		return ObjectInfo{}, statErr
+	} else if normalizeETag(options.ExpectedETag) != "" {
+		tmp.Abort()
+		return ObjectInfo{}, ErrObjectPreconditionFailed
 	}
 	delta := size - oldSize
 	reserved := false

@@ -55,6 +55,46 @@ func TestObjectServiceConditionalPut(t *testing.T) {
 	}
 }
 
+func TestObjectServiceAcquiresPublishGuardAfterReceivingObject(t *testing.T) {
+	root := t.TempDir()
+	svc := NewObjectService(root)
+	ctx := context.Background()
+	owner := &user.User{ID: "u1", Username: "alice", Directory: "alice"}
+	if _, err := svc.Put(ctx, owner.Directory, "personal", "large.bin", strings.NewReader("old")); err != nil {
+		t.Fatalf("seed object: %v", err)
+	}
+
+	guardCalled := false
+	guardReleased := false
+	source := strings.NewReader("new payload")
+	_, err := svc.PutForUserWithOptions(ctx, owner, "personal", "large.bin", source, ObjectWriteOptions{
+		BeforePublish: func() (func(), error) {
+			guardCalled = true
+			if source.Len() != 0 {
+				return nil, errors.New("publish guard acquired before request body was staged")
+			}
+			data, readErr := os.ReadFile(filepath.Join(root, "alice", "personal", "large.bin"))
+			if readErr != nil {
+				return nil, readErr
+			}
+			if string(data) != "old" {
+				return nil, errors.New("target changed before publish guard")
+			}
+			return func() { guardReleased = true }, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("put object with publish guard: %v", err)
+	}
+	if !guardCalled || !guardReleased {
+		t.Fatalf("publish guard lifecycle incomplete: called=%t released=%t", guardCalled, guardReleased)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "alice", "personal", "large.bin"))
+	if err != nil || string(data) != "new payload" {
+		t.Fatalf("unexpected published object: content=%q err=%v", data, err)
+	}
+}
+
 func TestObjectServicePutListOpenDelete(t *testing.T) {
 	root := t.TempDir()
 	svc := NewObjectService(root)

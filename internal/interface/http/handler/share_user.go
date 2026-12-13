@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/yeying-community/warehouse/internal/application/service"
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/shareuser"
@@ -162,11 +163,19 @@ func (h *ShareUserHandler) HandleDAV(w http.ResponseWriter, r *http.Request) {
 		writeShareUserError(w, err)
 		return
 	}
-	release, local := middleware.ServeStorageOwner(w, r, owner.ID)
-	if !local {
-		return
+	if r.Method == http.MethodPut && middleware.HasStorageOwnerRouting(r.Context()) {
+		guard, local := middleware.RouteStorageOwner(w, r, owner.ID)
+		if !local {
+			return
+		}
+		r = middleware.WithStorageOwnerCommitGuard(r, guard)
+	} else {
+		release, local := middleware.ServeStorageOwner(w, r, owner.ID)
+		if !local {
+			return
+		}
+		defer release()
 	}
-	defer release()
 
 	perms := permissionsFromStored(item.Permissions)
 
@@ -363,9 +372,16 @@ func isMutatingShareDAVMethod(method string) bool {
 }
 
 func (h *ShareUserHandler) serveShareDAV(w http.ResponseWriter, r *http.Request, davPrefix, baseFull string) {
+	h.serveShareDAVWithFileSystem(w, r, davPrefix, baseFull, nil)
+}
+
+func (h *ShareUserHandler) serveShareDAVWithFileSystem(w http.ResponseWriter, r *http.Request, davPrefix, baseFull string, fs webdav.FileSystem) {
+	if fs == nil {
+		fs = webdavfs.NewUnicodeFileSystem(baseFull)
+	}
 	handler := &webdav.Handler{
 		Prefix:     davPrefix,
-		FileSystem: webdavfs.NewUnicodeFileSystem(baseFull),
+		FileSystem: fs,
 		LockSystem: webdav.NewMemLS(),
 		Logger:     h.createShareDAVLogger(),
 	}
@@ -397,8 +413,37 @@ func (h *ShareUserHandler) serveMutatingShareDAV(w http.ResponseWriter, r *http.
 		}
 	}
 	rec := newBufferedResponse()
-	h.serveShareDAV(rec, r, ctx.davPrefix, ctx.baseFull)
+	var stagedPut *webdavfs.StagedWriteFileSystem
+	if r.Method == http.MethodPut && middleware.HasStorageOwnerRouting(r.Context()) {
+		name, err := filepath.Rel(ctx.baseFull, ctx.targetFull)
+		if err != nil || name == "." || name == ".." || strings.HasPrefix(name, ".."+string(os.PathSeparator)) {
+			http.Error(w, "Invalid upload target", http.StatusBadRequest)
+			return
+		}
+		stagedPut, err = webdavfs.NewStagedWriteFileSystem(webdavfs.NewUnicodeFileSystem(ctx.baseFull), filepath.ToSlash(name), uuid.NewString())
+		if err != nil {
+			h.logger.Warn("failed to prepare staged shared WebDAV upload", zap.Error(err))
+			http.Error(w, "Invalid upload target", http.StatusBadRequest)
+			return
+		}
+		defer stagedPut.Discard()
+		h.serveShareDAVWithFileSystem(rec, r, ctx.davPrefix, ctx.baseFull, stagedPut)
+	} else {
+		h.serveShareDAV(rec, r, ctx.davPrefix, ctx.baseFull)
+	}
 	if rec.status >= 200 && rec.status < 300 {
+		if stagedPut != nil {
+			release, ok := middleware.PinStorageOwnerCommit(w, r)
+			if !ok {
+				return
+			}
+			defer release()
+			if err := stagedPut.Commit(); err != nil {
+				h.logger.Error("failed to publish staged shared WebDAV upload", zap.Error(err))
+				http.Error(w, "Internal server error", http.StatusInternalServerError)
+				return
+			}
+		}
 		if !h.accountSharedMutation(w, account) {
 			return
 		}

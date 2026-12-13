@@ -53,7 +53,7 @@ func NewUnicodeFileSystemWithVirtualFiles(dir string, virtualFiles []VirtualFile
 // Stat 返回文件信息
 func (fsys *UnicodeFileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
 	baseName := path.Base(strings.TrimSuffix(filepath.ToSlash(name), "/"))
-	if IsIgnoredName(baseName) {
+	if IsIgnoredPath(name) {
 		return nil, os.ErrNotExist
 	}
 	fullPath := filepath.Join(fsys.dir, name)
@@ -69,8 +69,7 @@ func (fsys *UnicodeFileSystem) Stat(ctx context.Context, name string) (os.FileIn
 
 // OpenFile 打开或创建文件
 func (fsys *UnicodeFileSystem) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
-	baseName := path.Base(strings.TrimSuffix(filepath.ToSlash(name), "/"))
-	if IsIgnoredName(baseName) {
+	if IsIgnoredPath(name) {
 		return nil, os.ErrNotExist
 	}
 	fullPath := filepath.Join(fsys.dir, name)
@@ -104,8 +103,7 @@ func (fsys *UnicodeFileSystem) Create(ctx context.Context, name string) (webdav.
 
 // Mkdir 新建目录
 func (fsys *UnicodeFileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
-	baseName := path.Base(strings.TrimSuffix(filepath.ToSlash(name), "/"))
-	if IsIgnoredName(baseName) {
+	if IsIgnoredPath(name) {
 		return os.ErrNotExist
 	}
 	if fsys.isVirtualOnly(name) {
@@ -117,9 +115,7 @@ func (fsys *UnicodeFileSystem) Mkdir(ctx context.Context, name string, perm os.F
 
 // Rename 重命名/移动文件
 func (fsys *UnicodeFileSystem) Rename(ctx context.Context, oldName, newName string) error {
-	oldBase := path.Base(strings.TrimSuffix(filepath.ToSlash(oldName), "/"))
-	newBase := path.Base(strings.TrimSuffix(filepath.ToSlash(newName), "/"))
-	if IsIgnoredName(oldBase) || IsIgnoredName(newBase) {
+	if IsIgnoredPath(oldName) || IsIgnoredPath(newName) {
 		return os.ErrNotExist
 	}
 	if fsys.isVirtualOnly(oldName) || fsys.isVirtualOnly(newName) {
@@ -132,8 +128,7 @@ func (fsys *UnicodeFileSystem) Rename(ctx context.Context, oldName, newName stri
 
 // RemoveAll 删除文件或目录
 func (fsys *UnicodeFileSystem) RemoveAll(ctx context.Context, name string) error {
-	baseName := path.Base(strings.TrimSuffix(filepath.ToSlash(name), "/"))
-	if IsIgnoredName(baseName) {
+	if IsIgnoredPath(name) {
 		return os.ErrNotExist
 	}
 	if fsys.isVirtualOnly(name) {
@@ -145,6 +140,9 @@ func (fsys *UnicodeFileSystem) RemoveAll(ctx context.Context, name string) error
 
 // ReadDir 读取目录内容
 func (fsys *UnicodeFileSystem) ReadDir(ctx context.Context, name string) ([]os.FileInfo, error) {
+	if IsIgnoredPath(name) {
+		return nil, os.ErrNotExist
+	}
 	fullPath := filepath.Join(fsys.dir, name)
 	entries, err := os.ReadDir(fullPath)
 	if err != nil {
@@ -219,7 +217,7 @@ func newVirtualFileEntry(item VirtualFile) (virtualFileEntry, bool) {
 		return virtualFileEntry{}, false
 	}
 	name := path.Base(virtualPath)
-	if IsIgnoredName(name) {
+	if IsIgnoredPath(name) {
 		return virtualFileEntry{}, false
 	}
 	modTime := item.ModTime
@@ -379,8 +377,20 @@ func IsIgnoredName(name string) bool {
 	if name == ".DS_Store" || name == ".AppleDouble" || name == "Thumbs.db" {
 		return true
 	}
+	if name == ".__warehouse_staging" {
+		return true
+	}
 	if strings.HasPrefix(name, "._") {
 		return true
+	}
+	return false
+}
+
+func IsIgnoredPath(name string) bool {
+	for _, component := range strings.Split(filepath.ToSlash(name), "/") {
+		if IsIgnoredName(component) {
+			return true
+		}
 	}
 	return false
 }

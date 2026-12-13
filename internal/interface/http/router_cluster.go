@@ -15,7 +15,7 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 		mux.Handle(service.StorageReplicaPath, r.storageReplica)
 	}
 	webdavPrefix := r.normalizePrefix(r.config.WebDAV.Prefix)
-	mux.Handle(webdavPrefix, r.createAuthenticatedHandler(withCurrentStorageOwner(r.webdavHandler.Handle)))
+	mux.Handle(webdavPrefix, r.createAuthenticatedHandler(withWebDAVStorageOwner(r.webdavHandler.Handle)))
 	mux.Handle(webdavPrefix+"share/", r.createAuthenticatedHandler(http.HandlerFunc(r.shareUserHandler.HandleDAV)))
 	for path, next := range map[string]http.HandlerFunc{
 		"/api/v1/public/share/list":               r.shareHandler.HandleList,
@@ -27,7 +27,7 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 		"/api/v1/public/assets/objects":           r.assetObjectHandler.HandleObjects,
 		"/api/v1/public/share/create":             r.shareHandler.HandleCreate,
 		"/api/v1/public/webdav/recycle/list":      r.recycleHandler.HandleList,
-		"/api/v1/public/webdav/recycle/directory":  r.recycleHandler.HandleDirectory,
+		"/api/v1/public/webdav/recycle/directory": r.recycleHandler.HandleDirectory,
 		"/api/v1/public/webdav/recycle/recover":   r.recycleHandler.HandleRecover,
 		"/api/v1/public/webdav/recycle/permanent": r.recycleHandler.HandleRemove,
 		"/api/v1/public/webdav/recycle/clear":     r.recycleHandler.HandleClear,
@@ -165,6 +165,34 @@ func withCurrentStorageOwner(next http.HandlerFunc) http.HandlerFunc {
 		u, ok := middleware.GetUserFromContext(r.Context())
 		if !ok {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		release, local := middleware.ServeStorageOwner(w, r, u.ID)
+		if !local {
+			return
+		}
+		defer release()
+		next(w, r)
+	}
+}
+
+func withWebDAVStorageOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			next(w, r)
+			return
+		}
+		u, ok := middleware.GetUserFromContext(r.Context())
+		if !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPut && middleware.HasStorageOwnerRouting(r.Context()) {
+			guard, local := middleware.RouteStorageOwner(w, r, u.ID)
+			if !local {
+				return
+			}
+			next(w, middleware.WithStorageOwnerCommitGuard(r, guard))
 			return
 		}
 		release, local := middleware.ServeStorageOwner(w, r, u.ID)

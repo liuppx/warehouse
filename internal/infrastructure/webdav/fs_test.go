@@ -39,6 +39,70 @@ func TestMKCOLCreatesOnlyANewCollection(t *testing.T) {
 	}
 }
 
+func TestStagedWebDAVPutPublishesOnlyOnCommit(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "personal"), 0o755); err != nil {
+		t.Fatalf("create target directory: %v", err)
+	}
+	target := filepath.Join(root, "personal", "archive.tar.gz")
+	if err := os.WriteFile(target, []byte("old content"), 0o600); err != nil {
+		t.Fatalf("write original target: %v", err)
+	}
+
+	staged, err := NewStagedWriteFileSystem(NewUnicodeFileSystem(root), "/personal/archive.tar.gz", "request-1")
+	if err != nil {
+		t.Fatalf("create staged filesystem: %v", err)
+	}
+	defer staged.Discard()
+
+	file, err := staged.OpenFile(ctx, "/personal/archive.tar.gz", os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open staged target: %v", err)
+	}
+	if _, err := file.Write([]byte("new content")); err != nil {
+		t.Fatalf("write staged content: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close staged content: %v", err)
+	}
+
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read original target before commit: %v", err)
+	}
+	if string(content) != "old content" {
+		t.Fatalf("target changed before commit: %q", content)
+	}
+	if _, err := os.Stat(staged.staged); err != nil {
+		t.Fatalf("staged file is missing before commit: %v", err)
+	}
+	if _, err := staged.Stat(ctx, "/personal/.__warehouse_staging/"+filepath.Base(staged.staged)); !os.IsNotExist(err) {
+		t.Fatalf("staged file should not be visible through the WebDAV filesystem, stat error = %v", err)
+	}
+
+	if err := staged.Commit(); err != nil {
+		t.Fatalf("commit staged content: %v", err)
+	}
+	content, err = os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read committed target: %v", err)
+	}
+	if string(content) != "new content" {
+		t.Fatalf("unexpected committed content: %q", content)
+	}
+}
+
+func TestStagedWebDAVPutRejectsPathTraversal(t *testing.T) {
+	t.Parallel()
+
+	if _, err := NewStagedWriteFileSystem(NewUnicodeFileSystem(t.TempDir()), "/../outside", "request-1"); err == nil {
+		t.Fatal("expected path traversal target to be rejected")
+	}
+}
+
 func TestVirtualFileIsVisibleReadableAndReadOnly(t *testing.T) {
 	t.Parallel()
 

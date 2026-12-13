@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/permission"
@@ -221,11 +222,26 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 创建 WebDAV 处理器（使用自定义的 Unicode FileSystem）
 	unicodeFS := webdavfs.NewUnicodeFileSystem(userDir)
+	var stagedPut *webdavfs.StagedWriteFileSystem
+	if r.Method == http.MethodPut && middleware.HasStorageOwnerRouting(r.Context()) {
+		name := strings.TrimPrefix(r.URL.Path, s.config.WebDAV.Prefix)
+		var err error
+		stagedPut, err = webdavfs.NewStagedWriteFileSystem(unicodeFS, name, uuid.NewString())
+		if err != nil {
+			s.logger.Warn("failed to prepare staged WebDAV upload", zap.Error(err))
+			http.Error(w, "Invalid upload target", http.StatusBadRequest)
+			return
+		}
+		defer stagedPut.Discard()
+	}
 	handler := &webdav.Handler{
 		Prefix:     s.config.WebDAV.Prefix,
 		FileSystem: unicodeFS,
 		LockSystem: s.directoryLocks(userDir),
 		Logger:     s.createLogger(u.Username),
+	}
+	if stagedPut != nil {
+		handler.FileSystem = stagedPut
 	}
 
 	// 设置响应头
@@ -240,21 +256,50 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isMutatingMethod(r.Method) {
-		mutation, err := s.prepareUsedSpaceMutation(u, userDir, r)
-		if err != nil {
-			s.logger.Error("failed to prepare used space mutation",
-				zap.String("username", u.Username),
-				zap.String("method", r.Method),
-				zap.String("path", r.URL.Path),
-				zap.Error(err))
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
+		var mutation *usedSpaceMutation
+		if stagedPut == nil {
+			var err error
+			mutation, err = s.prepareUsedSpaceMutation(u, userDir, r)
+			if err != nil {
+				s.logger.Error("failed to prepare used space mutation",
+					zap.String("username", u.Username),
+					zap.String("method", r.Method),
+					zap.String("path", r.URL.Path),
+					zap.Error(err))
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
 		}
 
 		rec := newBufferedStatusRecorder()
 		handler.ServeHTTP(rec, r)
 
 		if rec.status >= 200 && rec.status < 300 {
+			if stagedPut != nil {
+				release, ok := middleware.PinStorageOwnerCommit(w, r)
+				if !ok {
+					return
+				}
+				defer release()
+				if err := s.checkQuota(r.Context(), u, r); err != nil {
+					s.logger.Warn("quota exceeded before staged upload commit",
+						zap.String("username", u.Username), zap.String("path", r.URL.Path), zap.Error(err))
+					http.Error(w, "Insufficient Storage", http.StatusInsufficientStorage)
+					return
+				}
+				var err error
+				mutation, err = s.prepareUsedSpaceMutation(u, userDir, r)
+				if err != nil {
+					s.logger.Error("failed to prepare staged upload mutation", zap.Error(err))
+					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					return
+				}
+				if err := stagedPut.Commit(); err != nil {
+					s.logger.Error("failed to publish staged WebDAV upload", zap.String("path", r.URL.Path), zap.Error(err))
+					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					return
+				}
+			}
 			if err := s.syncUserSharePathsForMove(r.Context(), u, userDir, r); err != nil {
 				s.logger.Error("failed to sync share paths after move",
 					zap.String("username", u.Username),

@@ -21,13 +21,13 @@ import (
 )
 
 const (
-	storageForwardHeader          = "X-Warehouse-Storage-Forward"
-	storageForwardSignatureHeader = "X-Warehouse-Storage-Signature"
-	storageNodeStaleness          = 15 * time.Second
-	storageOwnerLockLogThreshold  = time.Second
-	storageOwnerLockLogInterval   = 30 * time.Second
-	storageOwnerHoldLogThreshold  = 5 * time.Second
-	storageOwnerWriteLockTimeout  = 5 * time.Second
+	storageForwardHeader             = "X-Warehouse-Storage-Forward"
+	storageForwardSignatureHeader    = "X-Warehouse-Storage-Signature"
+	storageNodeStaleness             = 15 * time.Second
+	storageOwnerLockLogThreshold     = time.Second
+	storageOwnerLockLogInterval      = 30 * time.Second
+	storageOwnerHoldLogThreshold     = 5 * time.Second
+	storageOwnerWriteLockWaitTimeout = 10 * time.Second
 )
 
 type storageOwnerStore interface {
@@ -39,7 +39,10 @@ type storageOwnerContext struct {
 	router *StorageOwnerRouter
 	s3     bool
 	hop    *storageForward
+	commit func() (func(), bool)
 }
+
+type storageOwnerContextKey struct{}
 
 type storageForward struct {
 	S3     bool `json:",omitempty"`
@@ -130,18 +133,18 @@ func (o *StorageOwnerRouter) handle(next, forwardedS3 http.Handler, s3Ingress bo
 			}
 			state.hop = &hop
 		}
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), storageOwnerContext{}, state)))
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), storageOwnerContextKey{}, state)))
 	})
 }
 
 func HasStorageOwnerRouting(ctx context.Context) bool {
-	_, enabled := ctx.Value(storageOwnerContext{}).(storageOwnerContext)
+	_, enabled := ctx.Value(storageOwnerContextKey{}).(storageOwnerContext)
 	return enabled
 }
 
 // ServeStorageOwner returns a release function only when this request can execute locally.
 func ServeStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (func(), bool) {
-	state, enabled := r.Context().Value(storageOwnerContext{}).(storageOwnerContext)
+	state, enabled := r.Context().Value(storageOwnerContextKey{}).(storageOwnerContext)
 	if !enabled {
 		return func() {}, true
 	}
@@ -157,7 +160,7 @@ func ServeStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (
 // The returned guard rechecks the same assignment under the write lock before
 // any staged data can be published to the owner's live filesystem.
 func RouteStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (func() (func(), bool), bool) {
-	state, enabled := r.Context().Value(storageOwnerContext{}).(storageOwnerContext)
+	state, enabled := r.Context().Value(storageOwnerContextKey{}).(storageOwnerContext)
 	if !enabled {
 		return func() (func(), bool) { return func() {}, true }, true
 	}
@@ -166,6 +169,33 @@ func RouteStorageOwner(w http.ResponseWriter, r *http.Request, ownerID string) (
 		return nil, false
 	}
 	return func() (func(), bool) { return state.router.pin(w, r, ownerID, assignment, true) }, true
+}
+
+// WithStorageOwnerCommitGuard marks a request whose body or object data is
+// staged. The guard acquires the owner lock only when staged data is ready to
+// be published.
+func WithStorageOwnerCommitGuard(r *http.Request, guard func() (func(), bool)) *http.Request {
+	state, enabled := r.Context().Value(storageOwnerContextKey{}).(storageOwnerContext)
+	if !enabled {
+		return r
+	}
+	state.commit = guard
+	return r.WithContext(context.WithValue(r.Context(), storageOwnerContextKey{}, state))
+}
+
+// PinStorageOwnerCommit acquires the deferred owner write pin for a staged
+// write. Requests without a deferred guard are rejected.
+func PinStorageOwnerCommit(w http.ResponseWriter, r *http.Request) (func(), bool) {
+	state, enabled := r.Context().Value(storageOwnerContextKey{}).(storageOwnerContext)
+	if !enabled || state.commit == nil {
+		http.Error(w, "Storage owner commit guard unavailable", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	release, ok := state.commit()
+	if !ok {
+		return nil, false
+	}
+	return release, true
 }
 
 func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, ownerID string, state storageOwnerContext) (repository.StorageOwnerAssignment, bool) {
@@ -204,7 +234,7 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 func (o *StorageOwnerRouter) pin(w http.ResponseWriter, r *http.Request, ownerID string, assignment repository.StorageOwnerAssignment, write bool) (func(), bool) {
 	timeout := 3 * time.Second
 	if write {
-		timeout = storageOwnerWriteLockTimeout
+		timeout = storageOwnerWriteLockWaitTimeout
 	}
 	pinCtx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
