@@ -67,15 +67,14 @@ type ObjectList struct {
 
 // ObjectService contains filesystem operations shared by protocol adapters.
 type ObjectService struct {
-	webdavRoot       string
-	quotaService     quota.Service
-	userRepo         user.Repository
-	mutationRecorder MutationRecorder
-	shareConfig      *config.Config
-	userShareRepo    repository.UserShareRepository
-	publicShareRepo  repository.ShareRepository
-	metadataRepo     objectMetadataRepository
-	locks            sync.Map
+	webdavRoot      string
+	quotaService    quota.Service
+	userRepo        user.Repository
+	shareConfig     *config.Config
+	userShareRepo   repository.UserShareRepository
+	publicShareRepo repository.ShareRepository
+	metadataRepo    objectMetadataRepository
+	locks           sync.Map
 }
 
 func (s *ObjectService) SetShareReferences(cfg *config.Config, userShareRepo repository.UserShareRepository, publicShareRepo repository.ShareRepository) {
@@ -107,10 +106,9 @@ func NewObjectService(webdavRoot string) *ObjectService {
 	return &ObjectService{webdavRoot: filepath.Clean(webdavRoot)}
 }
 
-func (s *ObjectService) SetGuards(quotaService quota.Service, userRepo user.Repository, mutationRecorder MutationRecorder) {
+func (s *ObjectService) SetGuards(quotaService quota.Service, userRepo user.Repository) {
 	s.quotaService = quotaService
 	s.userRepo = userRepo
-	s.mutationRecorder = mutationRecorder
 }
 
 func (s *ObjectService) SetMetadataRepository(repo objectMetadataRepository) {
@@ -238,11 +236,6 @@ func (s *ObjectService) putForUserWithOptions(ctx context.Context, owner *user.U
 		}
 		owner.UpdateUsedSpace(used)
 	}
-	if s.mutationRecorder != nil {
-		if err := s.mutationRecorder.UpsertFile(ctx, fullPath); err != nil {
-			return ObjectInfo{}, err
-		}
-	}
 	metadata := ObjectMetadata{
 		ETag:        strings.TrimSpace(options.ETag),
 		ContentType: strings.TrimSpace(options.ContentType),
@@ -337,9 +330,6 @@ func (s *ObjectService) DeleteForUser(ctx context.Context, owner *user.User, buc
 			return err
 		}
 		owner.UpdateUsedSpace(used)
-	}
-	if s.mutationRecorder != nil {
-		return s.mutationRecorder.RemovePath(ctx, fullPath, false)
 	}
 	return nil
 }

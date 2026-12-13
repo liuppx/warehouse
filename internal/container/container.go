@@ -59,7 +59,6 @@ type Container struct {
 	QuotaService                quota.Service
 	QuotaReconciler             *service.QuotaReconciler
 	AssetSpaceManager           *assetspace.Manager
-	MutationRecorder            service.MutationRecorder
 	NodeHeartbeat               *service.NodeHeartbeatRegistrar
 	StorageReplica              *service.StorageReplica
 	WebDAVService               *service.WebDAVService
@@ -348,8 +347,7 @@ func (c *Container) initServices() error {
 		c.Logger,
 	)
 	c.NodeHeartbeat = service.NewNodeHeartbeatRegistrar(c.Config, c.ClusterNodeRepo, c.Logger)
-	c.MutationRecorder = service.NewNoopMutationRecorder()
-	c.ObjectService.SetGuards(c.QuotaService, c.UserRepository, c.MutationRecorder)
+	c.ObjectService.SetGuards(c.QuotaService, c.UserRepository)
 	c.ObjectService.SetShareReferences(c.Config, c.UserShareRepository, c.ShareRepository)
 	c.MultipartService = service.NewMultipartService(c.Config.WebDAV.Directory, c.S3MultipartRepo)
 	c.MultipartService.SetObjectService(c.ObjectService)
@@ -366,7 +364,6 @@ func (c *Container) initServices() error {
 		c.UserRepository,
 		c.RecycleRepository,
 		c.UserShareRepository,
-		c.MutationRecorder,
 		c.Logger,
 	)
 
@@ -374,7 +371,6 @@ func (c *Container) initServices() error {
 	c.RecycleService = service.NewRecycleService(
 		c.RecycleRepository,
 		c.UserRepository,
-		c.MutationRecorder,
 		c.Config,
 		c.Logger,
 	)
@@ -416,7 +412,6 @@ func (c *Container) initServices() error {
 		c.QuotaService,
 		c.UserRepository,
 		c.ShareUserService,
-		c.MutationRecorder,
 		c.Logger,
 	)
 	c.SharedResourceAccessService = service.NewSharedResourceAccessService(c.SharedResourceGrantRepository)
@@ -584,7 +579,6 @@ func (c *Container) initHandlers() error {
 	c.ShareUserHandler = handler.NewShareUserHandler(
 		c.ShareUserService,
 		c.UserRepository,
-		c.MutationRecorder,
 		c.Logger,
 	)
 	c.ShareUserHandler.SetSharedResourceAccess(c.SharedResourceAccessService)

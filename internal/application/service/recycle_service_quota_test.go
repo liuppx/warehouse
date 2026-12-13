@@ -48,7 +48,6 @@ func TestRecycleRemoveReleasesUsedSpace(t *testing.T) {
 	svc := NewRecycleService(
 		recycleRepo,
 		userRepo,
-		nil,
 		cfg,
 		zap.NewNop(),
 	)
@@ -78,7 +77,7 @@ func TestRecycleListDirectoryAndRejectsTraversal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(recyclePath, "nested", "file.txt"), []byte("content"), 0o644); err != nil {
 		t.Fatalf("write recycle file: %v", err)
 	}
-	svc := NewRecycleService(recycleRepo, nil, nil, cfg, zap.NewNop())
+	svc := NewRecycleService(recycleRepo, nil, cfg, zap.NewNop())
 
 	entries, err := svc.ListDirectory(context.Background(), u, item.Hash, "")
 	if err != nil {

@@ -38,7 +38,6 @@ func TestWebDAVDoesNotExposeSidebarUserGuide(t *testing.T) {
 		userRepo,
 		&testRecycleRepo{},
 		nil,
-		nil,
 		zap.NewNop(),
 	)
 

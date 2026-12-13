@@ -39,7 +39,6 @@ type WebDAVService struct {
 	recycleRepo      repository.RecycleRepository
 	userShareRepo    repository.UserShareRepository
 	publicShareRepo  repository.ShareRepository
-	mutationRecorder MutationRecorder
 	assetSpace       *assetspace.Manager
 	logger           *zap.Logger
 	locksMu          sync.Mutex
@@ -90,13 +89,9 @@ func NewWebDAVService(
 	userRepo user.Repository,
 	recycleRepo repository.RecycleRepository,
 	userShareRepo repository.UserShareRepository,
-	mutationRecorder MutationRecorder,
 	logger *zap.Logger,
 ) *WebDAVService {
 	recycleDir := filepath.Join(cfg.WebDAV.Directory, ".recycle")
-	if mutationRecorder == nil {
-		mutationRecorder = noopMutationRecorder{}
-	}
 	return &WebDAVService{
 		config:           cfg,
 		permissionCheck:  permissionCheck,
@@ -104,7 +99,6 @@ func NewWebDAVService(
 		userRepo:         userRepo,
 		recycleRepo:      recycleRepo,
 		userShareRepo:    userShareRepo,
-		mutationRecorder: mutationRecorder,
 		assetSpace:       assetspace.NewManager(cfg, logger),
 		logger:           logger,
 		locksByDirectory: make(map[string]webdav.LockSystem),
@@ -310,17 +304,6 @@ func (s *WebDAVService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 				return
 			}
-			if err := s.recordMutation(r.Context(), userDir, r); err != nil {
-				if s.handleMutationRecordError("write mutation tracking failed",
-					err,
-					zap.String("username", u.Username),
-					zap.String("method", r.Method),
-					zap.String("path", r.URL.Path),
-				) {
-					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-					return
-				}
-			}
 			s.applyUsedSpaceMutation(r.Context(), u, mutation)
 		}
 
@@ -415,17 +398,6 @@ func (s *WebDAVService) handleDeleteWithRecycle(w http.ResponseWriter, r *http.R
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 				return
 			}
-			if err := s.mutationRecorder.RemovePath(r.Context(), fullPath, info.IsDir()); err != nil {
-				if s.handleMutationRecordError("fallback delete mutation tracking failed",
-					err,
-					zap.String("username", u.Username),
-					zap.String("path", r.URL.Path),
-					zap.Bool("is_dir", info.IsDir()),
-				) {
-					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-					return
-				}
-			}
 			s.applyUsedSpaceDelta(r.Context(), u, -calculateFileSizeOrZero(info))
 		}
 		if err := rec.FlushTo(w); err != nil {
@@ -470,17 +442,6 @@ func (s *WebDAVService) handleDirectDelete(
 		if err := RemoveAllShareReferencesForOwnerPath(r.Context(), s.userShareRepo, s.publicShareRepo, s.config, u, fullPath); err != nil {
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
-		}
-		if err := s.mutationRecorder.RemovePath(r.Context(), fullPath, isDir); err != nil {
-			if s.handleMutationRecordError("hard delete mutation tracking failed",
-				err,
-				zap.String("username", u.Username),
-				zap.String("path", r.URL.Path),
-				zap.Bool("is_dir", isDir),
-			) {
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-				return
-			}
 		}
 		s.applyUsedSpaceDelta(r.Context(), u, -sizeDelta)
 	}
@@ -586,27 +547,6 @@ func (s *WebDAVService) moveToRecycle(ctx context.Context, u *user.User, relativ
 		s.logger.Error("failed to save recycle item", zap.Error(err))
 		// 不返回错误，因为文件已经移动了
 	}
-	if err := s.mutationRecorder.EnsureDir(ctx, s.recycleDir); err != nil {
-		if s.handleMutationRecordError("recycle directory tracking failed",
-			err,
-			zap.String("username", u.Username),
-			zap.String("recycle_dir", s.recycleDir),
-		) {
-			return true, fmt.Errorf("record recycle directory ensure event: %w", err)
-		}
-	}
-	if err := s.mutationRecorder.MovePath(ctx, fullPath, recyclePath, isDir); err != nil {
-		if s.handleMutationRecordError("recycle move tracking failed",
-			err,
-			zap.String("username", u.Username),
-			zap.String("from_path", fullPath),
-			zap.String("to_path", recyclePath),
-			zap.Bool("is_dir", isDir),
-		) {
-			return true, fmt.Errorf("record recycle move event: %w", err)
-		}
-	}
-
 	s.logger.Info("file moved to recycle",
 		zap.String("username", u.Username),
 		zap.String("original_path", relativePath),
@@ -1147,57 +1087,6 @@ func (s *WebDAVService) ensureAssetSpaces(userDir string) error {
 	return s.assetSpace.EnsureForUserDirectory(userDir)
 }
 
-func (s *WebDAVService) recordMutation(ctx context.Context, userDir string, r *http.Request) error {
-	fullPath := s.resolveUserFullPath(userDir, r.URL.Path)
-
-	switch r.Method {
-	case "MKCOL":
-		return s.mutationRecorder.EnsureDir(ctx, fullPath)
-	case "PUT", "POST":
-		info, err := os.Stat(fullPath)
-		if err != nil {
-			return fmt.Errorf("stat mutated path: %w", err)
-		}
-		if info.IsDir() {
-			return s.mutationRecorder.EnsureDir(ctx, fullPath)
-		}
-		if err := s.mutationRecorder.EnsureDir(ctx, filepath.Dir(fullPath)); err != nil {
-			return err
-		}
-		return s.mutationRecorder.UpsertFile(ctx, fullPath)
-	case "MOVE":
-		destination := strings.TrimSpace(r.Header.Get("Destination"))
-		if destination == "" {
-			return fmt.Errorf("missing Destination header for MOVE")
-		}
-		toPath := s.resolveUserFullPath(userDir, destination)
-		info, err := os.Stat(toPath)
-		if err != nil {
-			return fmt.Errorf("stat destination after MOVE: %w", err)
-		}
-		if err := s.mutationRecorder.EnsureDir(ctx, filepath.Dir(toPath)); err != nil {
-			return err
-		}
-		return s.mutationRecorder.MovePath(ctx, fullPath, toPath, info.IsDir())
-	case "COPY":
-		destination := strings.TrimSpace(r.Header.Get("Destination"))
-		if destination == "" {
-			return fmt.Errorf("missing Destination header for COPY")
-		}
-		toPath := s.resolveUserFullPath(userDir, destination)
-		info, err := os.Stat(toPath)
-		if err != nil {
-			return fmt.Errorf("stat destination after COPY: %w", err)
-		}
-		if err := s.mutationRecorder.EnsureDir(ctx, filepath.Dir(toPath)); err != nil {
-			return err
-		}
-		return s.mutationRecorder.CopyPath(ctx, fullPath, toPath, info.IsDir())
-	default:
-		return nil
-	}
-}
-
 func (s *WebDAVService) resolveUserFullPath(userDir, rawPath string) string {
 	normalizedPath := s.normalizeWebdavRequestPath(rawPath)
 	relativePath := strings.TrimPrefix(normalizedPath, "/")
@@ -1292,26 +1181,6 @@ func (s *WebDAVService) applyUsedSpaceDelta(ctx context.Context, u *user.User, d
 		zap.String("username", u.Username),
 		zap.Int64("delta", delta),
 		zap.Int64("used_space", used))
-}
-
-func (s *WebDAVService) handleMutationRecordError(message string, err error, fields ...zap.Field) bool {
-	if err == nil {
-		return false
-	}
-
-	if isReplicationPeerUnavailable(err) {
-		if s != nil && s.logger != nil {
-			fields = append(fields, zap.Error(err))
-			s.logger.Warn(message, fields...)
-		}
-		return false
-	}
-
-	if s != nil && s.logger != nil {
-		fields = append(fields, zap.Error(err))
-		s.logger.Error("failed to record replication mutation", fields...)
-	}
-	return true
 }
 
 // checkPermission 检查权限

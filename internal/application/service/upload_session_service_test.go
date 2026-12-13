@@ -29,8 +29,7 @@ func TestUploadSessionServiceCompleteWritesFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "alice", "personal"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	recorder := &uploadSessionTestRecorder{}
-	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, recorder, zap.NewNop())
+	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, zap.NewNop())
 
 	session, err := svc.Create(context.Background(), owner, UploadSessionCreateInput{Path: "/personal/file.txt", Size: 6, ChunkSize: 4, FileName: "file.txt"})
 	if err != nil {
@@ -53,9 +52,6 @@ func TestUploadSessionServiceCompleteWritesFile(t *testing.T) {
 	if string(data) != "abcdef" {
 		t.Fatalf("expected abcdef, got %q", string(data))
 	}
-	if recorder.upsertPath != filepath.Join(root, "alice", "personal", "file.txt") {
-		t.Fatalf("expected upsert path recorded, got %q", recorder.upsertPath)
-	}
 }
 
 func TestUploadSessionServiceCompleteRequiresAllParts(t *testing.T) {
@@ -67,7 +63,7 @@ func TestUploadSessionServiceCompleteRequiresAllParts(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "alice", "personal"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, noopMutationRecorder{}, zap.NewNop())
+	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, zap.NewNop())
 
 	session, err := svc.Create(context.Background(), owner, UploadSessionCreateInput{Path: "/personal/file.txt", Size: 6, ChunkSize: 4, FileName: "file.txt"})
 	if err != nil {
@@ -195,7 +191,7 @@ func TestUploadSessionServiceCleanupExpiredRemovesSessionDirectory(t *testing.T)
 	if err := os.MkdirAll(filepath.Join(root, "alice", "personal"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, noopMutationRecorder{}, zap.NewNop())
+	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, zap.NewNop())
 
 	session, err := svc.Create(context.Background(), owner, UploadSessionCreateInput{Path: "/personal/file.txt", Size: 4, ChunkSize: 4, FileName: "file.txt"})
 	if err != nil {
@@ -230,7 +226,7 @@ func TestUploadSessionServiceRejectsPartChecksumMismatch(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "alice", "personal"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, noopMutationRecorder{}, zap.NewNop())
+	svc := NewUploadSessionService(uploadSessionTestConfig(root), nil, nil, nil, nil, zap.NewNop())
 
 	session, err := svc.Create(context.Background(), owner, UploadSessionCreateInput{Path: "/personal/file.txt", Size: 4, ChunkSize: 4, FileName: "file.txt"})
 	if err != nil {
@@ -281,7 +277,7 @@ func newUploadSessionShareFixture(t *testing.T, permissions string) (*UploadSess
 		},
 	}
 	shareService := NewShareUserService(shareRepo, userRepo, nil, nil, cfg, zap.NewNop())
-	svc := NewUploadSessionService(cfg, nil, nil, userRepo, shareService, noopMutationRecorder{}, zap.NewNop())
+	svc := NewUploadSessionService(cfg, nil, nil, userRepo, shareService, zap.NewNop())
 	svc.SetSharedResourceAccess(NewSharedResourceAccessService(fakeSharedResourceGrantRepository{resource: &sharegrant.Resource{ID: "resource-" + item.ID}, grants: []sharegrant.Grant{{ID: item.ID, Permissions: permissions, Status: sharegrant.StatusActive}}}))
 	return svc, target, item.ID, sharedDir
 }
@@ -324,23 +320,10 @@ func newUploadSessionGroupShareFixture(t *testing.T, permissions string) (*Uploa
 		t.Fatalf("CreateByGroups: %v", err)
 	}
 
-	svc := NewUploadSessionService(cfg, nil, nil, userRepo, shareService, noopMutationRecorder{}, zap.NewNop())
+	svc := NewUploadSessionService(cfg, nil, nil, userRepo, shareService, zap.NewNop())
 	svc.SetSharedResourceAccess(NewSharedResourceAccessService(fakeSharedResourceGrantRepository{resource: &sharegrant.Resource{ID: "resource-" + item.ID}, grants: []sharegrant.Grant{{ID: item.ID, Permissions: permissions, Status: sharegrant.StatusActive}}}))
 	return svc, target, item.ID, sharedDir, groupRepo, member.ID
 }
-
-type uploadSessionTestRecorder struct {
-	upsertPath string
-}
-
-func (r *uploadSessionTestRecorder) EnsureDir(context.Context, string) error { return nil }
-func (r *uploadSessionTestRecorder) UpsertFile(_ context.Context, fullPath string) error {
-	r.upsertPath = fullPath
-	return nil
-}
-func (r *uploadSessionTestRecorder) MovePath(context.Context, string, string, bool) error { return nil }
-func (r *uploadSessionTestRecorder) CopyPath(context.Context, string, string, bool) error { return nil }
-func (r *uploadSessionTestRecorder) RemovePath(context.Context, string, bool) error       { return nil }
 
 func TestClusterSessionRoutingBindsOwnerAndUploader(t *testing.T) {
 	cfg := uploadSessionTestConfig(t.TempDir())

@@ -65,7 +65,6 @@ func newShareDAVTestHandler() *ShareUserHandler {
 	return NewShareUserHandler(
 		service.NewShareUserService(nil, nil, nil, nil, cfg, zap.NewNop()),
 		nil,
-		nil,
 		zap.NewNop(),
 	)
 }

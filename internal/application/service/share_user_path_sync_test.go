@@ -112,7 +112,6 @@ func TestWebDAVServeHTTPMoveSyncsSharePaths(t *testing.T) {
 		userRepo,
 		&testRecycleRepo{},
 		shareRepo,
-		nil,
 		zap.NewNop(),
 	)
 
@@ -147,7 +146,7 @@ func TestWebDAVServeHTTPDeleteRemovesShareReferences(t *testing.T) {
 		t.Fatalf("save user: %v", err)
 	}
 	shareRepo := &captureUserShareRepo{}
-	svc := NewWebDAVService(cfg, allowPermissionChecker{}, quota.NewService(userRepo), userRepo, &testRecycleRepo{}, shareRepo, nil, zap.NewNop())
+	svc := NewWebDAVService(cfg, allowPermissionChecker{}, quota.NewService(userRepo), userRepo, &testRecycleRepo{}, shareRepo, zap.NewNop())
 	userDir := svc.getUserDirectory(u)
 	target := filepath.Join(userDir, "personal", "shared")
 	if err := os.MkdirAll(target, 0o755); err != nil {

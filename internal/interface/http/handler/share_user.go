@@ -32,7 +32,6 @@ type ShareUserHandler struct {
 	shareUserService     *service.ShareUserService
 	sharedResourceAccess *service.SharedResourceAccessService
 	userRepo             user.Repository
-	mutationRecorder     service.MutationRecorder
 	publicShareRepo      repository.ShareRepository
 	sharedQuota          *service.WebDAVService
 	logger               *zap.Logger
@@ -121,16 +120,11 @@ func (r *bufferedResponse) FlushTo(w http.ResponseWriter) {
 func NewShareUserHandler(
 	shareUserService *service.ShareUserService,
 	userRepo user.Repository,
-	mutationRecorder service.MutationRecorder,
 	logger *zap.Logger,
 ) *ShareUserHandler {
-	if mutationRecorder == nil {
-		mutationRecorder = service.NewNoopMutationRecorder()
-	}
 	return &ShareUserHandler{
 		shareUserService: shareUserService,
 		userRepo:         userRepo,
-		mutationRecorder: mutationRecorder,
 		logger:           logger,
 	}
 }
@@ -195,18 +189,13 @@ func (h *ShareUserHandler) HandleDAV(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isMutatingShareDAVMethod(r.Method) {
-		targetWasDir := false
-		if info, err := os.Stat(targetFull); err == nil {
-			targetWasDir = info.IsDir()
-		}
 		h.serveMutatingShareDAV(w, r, shareDAVContext{
-			shareID:      shareID,
-			davPrefix:    davPrefix,
-			baseFull:     baseFull,
-			targetFull:   targetFull,
-			targetWasDir: targetWasDir,
-			owner:        owner,
-			item:         item,
+			shareID:    shareID,
+			davPrefix:  davPrefix,
+			baseFull:   baseFull,
+			targetFull: targetFull,
+			owner:      owner,
+			item:       item,
 		})
 		return
 	}
@@ -225,13 +214,12 @@ func (h *ShareUserHandler) clearShareDAVDeadlines(w http.ResponseWriter) {
 }
 
 type shareDAVContext struct {
-	shareID      string
-	davPrefix    string
-	baseFull     string
-	targetFull   string
-	targetWasDir bool
-	owner        *user.User
-	item         *shareuser.ShareUserItem
+	shareID    string
+	davPrefix  string
+	baseFull   string
+	targetFull string
+	owner      *user.User
+	item       *shareuser.ShareUserItem
 }
 
 func writeDAVOptions(w http.ResponseWriter) {
@@ -447,7 +435,7 @@ func (h *ShareUserHandler) serveMutatingShareDAV(w http.ResponseWriter, r *http.
 		if !h.accountSharedMutation(w, account) {
 			return
 		}
-		if err := h.recordShareDAVMutation(r, ctx); err != nil {
+		if err := h.syncShareDAVReferences(r, ctx); err != nil {
 			h.logger.Error("failed to record share dav mutation", zap.Error(err))
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
@@ -482,53 +470,19 @@ func (h *ShareUserHandler) accountSharedMutation(w http.ResponseWriter, account 
 	return true
 }
 
-func (h *ShareUserHandler) recordShareDAVMutation(r *http.Request, ctx shareDAVContext) error {
+func (h *ShareUserHandler) syncShareDAVReferences(r *http.Request, ctx shareDAVContext) error {
 	switch strings.ToUpper(strings.TrimSpace(r.Method)) {
-	case http.MethodPut, http.MethodPost:
-		if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(ctx.targetFull)); err != nil {
-			return err
-		}
-		return h.mutationRecorder.UpsertFile(r.Context(), ctx.targetFull)
-	case "MKCOL":
-		return h.mutationRecorder.EnsureDir(r.Context(), ctx.targetFull)
 	case http.MethodDelete:
-		if err := service.RemoveAllShareReferencesForOwnerPath(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), ctx.owner, ctx.targetFull); err != nil {
-			return err
-		}
-		return h.mutationRecorder.RemovePath(r.Context(), ctx.targetFull, ctx.targetWasDir)
+		return service.RemoveAllShareReferencesForOwnerPath(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), ctx.owner, ctx.targetFull)
 	case "MOVE":
 		toFull, err := h.resolveDAVShareDestinationFullPath(r, ctx)
 		if err != nil {
 			return err
 		}
-		info, err := os.Stat(toFull)
-		isDir := false
-		if err == nil {
-			isDir = info.IsDir()
-		}
-		if err := service.SyncAllSharePathsForOwnerMove(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), ctx.owner, ctx.targetFull, toFull); err != nil {
-			return err
-		}
-		if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(toFull)); err != nil {
-			return err
-		}
-		return h.mutationRecorder.MovePath(r.Context(), ctx.targetFull, toFull, isDir)
-	case "COPY":
-		toFull, err := h.resolveDAVShareDestinationFullPath(r, ctx)
-		if err != nil {
-			return err
-		}
-		info, err := os.Stat(toFull)
-		isDir := false
-		if err == nil {
-			isDir = info.IsDir()
-		}
-		if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(toFull)); err != nil {
-			return err
-		}
-		return h.mutationRecorder.CopyPath(r.Context(), ctx.targetFull, toFull, isDir)
+		return service.SyncAllSharePathsForOwnerMove(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), ctx.owner, ctx.targetFull, toFull)
+	default:
+		return nil
 	}
-	return nil
 }
 
 func (h *ShareUserHandler) resolveDAVShareDestinationFullPath(r *http.Request, ctx shareDAVContext) (string, error) {
@@ -1197,11 +1151,6 @@ func (h *ShareUserHandler) HandleResourceCreateFolder(w http.ResponseWriter, r *
 		}
 		return
 	}
-	if err := h.mutationRecorder.EnsureDir(r.Context(), target); err != nil {
-		h.logger.Error("failed to record shared resource create folder mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -1246,7 +1195,7 @@ func (h *ShareUserHandler) HandleResourceRename(w http.ResponseWriter, r *http.R
 		http.Error(w, "Already exists", http.StatusConflict)
 		return
 	}
-	info, err := os.Stat(from)
+	_, err = os.Stat(from)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "Not Found", http.StatusNotFound)
@@ -1271,16 +1220,6 @@ func (h *ShareUserHandler) HandleResourceRename(w http.ResponseWriter, r *http.R
 	if err := h.sharedResourceAccess.MoveOwnerPaths(r.Context(), owner.ID, resourcePathJoin(resource.NormalizedPath, input.FromPath), resourcePathJoin(resource.NormalizedPath, input.ToPath)); err != nil {
 		h.logger.Error("failed to sync V3 resources after shared resource rename", zap.Error(err))
 		http.Error(w, "Failed to update shared resources", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(to)); err != nil {
-		h.logger.Error("failed to record shared resource rename parent mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.MovePath(r.Context(), from, to, info.IsDir()); err != nil {
-		h.logger.Error("failed to record shared resource rename mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1321,7 +1260,7 @@ func (h *ShareUserHandler) HandleResourceDelete(w http.ResponseWriter, r *http.R
 		http.Error(w, "Invalid path", http.StatusBadRequest)
 		return
 	}
-	info, err := os.Stat(target)
+	_, err = os.Stat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "Not Found", http.StatusNotFound)
@@ -1342,11 +1281,6 @@ func (h *ShareUserHandler) HandleResourceDelete(w http.ResponseWriter, r *http.R
 	if err := h.sharedResourceAccess.DeleteOwnerPaths(r.Context(), owner.ID, resourcePathJoin(resource.NormalizedPath, input.Path)); err != nil {
 		h.logger.Error("failed to remove V3 resources after shared resource delete", zap.Error(err))
 		http.Error(w, "Failed to remove shared resources", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.RemovePath(r.Context(), target, info.IsDir()); err != nil {
-		h.logger.Error("failed to record shared resource delete mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1522,16 +1456,6 @@ func (h *ShareUserHandler) HandleUpload(w http.ResponseWriter, r *http.Request) 
 	if !h.accountSharedMutation(w, account) {
 		return
 	}
-	if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(fullPath)); err != nil {
-		h.logger.Error("failed to record share upload parent dir mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.UpsertFile(r.Context(), fullPath); err != nil {
-		h.logger.Error("failed to record share upload mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
 
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write([]byte(`{"message":"uploaded successfully"}`)); err != nil {
@@ -1591,11 +1515,6 @@ func (h *ShareUserHandler) HandleCreateFolder(w http.ResponseWriter, r *http.Req
 
 	if err := os.MkdirAll(fullPath, 0755); err != nil {
 		http.Error(w, "Failed to create folder", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.EnsureDir(r.Context(), fullPath); err != nil {
-		h.logger.Error("failed to record share create folder mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
@@ -1660,7 +1579,7 @@ func (h *ShareUserHandler) HandleRename(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	info, err := os.Stat(fromPath)
+	_, err = os.Stat(fromPath)
 	if err != nil {
 		http.Error(w, "Failed to stat source", http.StatusInternalServerError)
 		return
@@ -1673,16 +1592,6 @@ func (h *ShareUserHandler) HandleRename(w http.ResponseWriter, r *http.Request) 
 	if err := service.SyncAllSharePathsForOwnerMove(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), owner, fromPath, toPath); err != nil {
 		h.logger.Error("failed to sync all share paths after share rename", zap.Error(err))
 		http.Error(w, "Failed to update share references", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.EnsureDir(r.Context(), filepath.Dir(toPath)); err != nil {
-		h.logger.Error("failed to record share rename parent dir mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.MovePath(r.Context(), fromPath, toPath, info.IsDir()); err != nil {
-		h.logger.Error("failed to record share rename mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -1740,7 +1649,7 @@ func (h *ShareUserHandler) HandleDelete(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	info, err := os.Stat(fullPath)
+	_, err = os.Stat(fullPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, "Not Found", http.StatusNotFound)
@@ -1757,11 +1666,6 @@ func (h *ShareUserHandler) HandleDelete(w http.ResponseWriter, r *http.Request) 
 	if err := service.RemoveAllShareReferencesForOwnerPath(r.Context(), h.shareUserService.Repository(), h.publicShareRepo, h.shareUserService.Config(), owner, fullPath); err != nil {
 		h.logger.Error("failed to remove share references after share delete", zap.Error(err))
 		http.Error(w, "Failed to remove share references", http.StatusInternalServerError)
-		return
-	}
-	if err := h.mutationRecorder.RemovePath(r.Context(), fullPath, info.IsDir()); err != nil {
-		h.logger.Error("failed to record share delete mutation", zap.Error(err))
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)

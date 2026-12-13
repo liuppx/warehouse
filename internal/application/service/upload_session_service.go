@@ -107,7 +107,6 @@ type UploadSessionService struct {
 	userRepo             user.Repository
 	shareUserService     *ShareUserService
 	sharedResourceAccess *SharedResourceAccessService
-	mutationRecorder     MutationRecorder
 	logger               *zap.Logger
 	locks                sync.Map
 }
@@ -125,19 +124,14 @@ func NewUploadSessionService(
 	quotaService quota.Service,
 	userRepo user.Repository,
 	shareUserService *ShareUserService,
-	mutationRecorder MutationRecorder,
 	logger *zap.Logger,
 ) *UploadSessionService {
-	if mutationRecorder == nil {
-		mutationRecorder = noopMutationRecorder{}
-	}
 	return &UploadSessionService{
 		config:           cfg,
 		permissionCheck:  permissionCheck,
 		quotaService:     quotaService,
 		userRepo:         userRepo,
 		shareUserService: shareUserService,
-		mutationRecorder: mutationRecorder,
 		logger:           logger,
 	}
 }
@@ -427,12 +421,6 @@ func (s *UploadSessionService) CompleteWithGuard(ctx context.Context, uploader *
 			return nil, err
 		}
 		_ = target.Owner.UpdateUsedSpace(used)
-	}
-	if err := s.mutationRecorder.EnsureDir(ctx, filepath.Dir(target.FullPath)); err != nil {
-		return nil, err
-	}
-	if err := s.mutationRecorder.UpsertFile(ctx, target.FullPath); err != nil {
-		return nil, err
 	}
 	session.Status = UploadSessionStatusCompleted
 	session.TargetFullPath = target.FullPath
