@@ -64,6 +64,28 @@ func TestClusterNotificationReadRoutesRequireAuthentication(t *testing.T) {
 	}
 }
 
+func TestClusterShareRevokeRouteIsRegisteredOnceAndRequiresAuthentication(t *testing.T) {
+	logger := zap.NewNop()
+	router := &Router{
+		config: &config.Config{
+			WebDAV: config.WebDAVConfig{Prefix: "/dav"},
+		},
+		logger:       logger,
+		shareHandler: handler.NewShareHandler(nil, logger),
+	}
+	mux := http.NewServeMux()
+
+	// Registering the cluster routes must not panic when the revoke endpoint is
+	// also covered by the public-share fallback routes.
+	router.setupClusterStorage(mux)
+
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/public/share/revoke", nil))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unauthorized response for unauthenticated request, got %d", recorder.Code)
+	}
+}
+
 func TestClusterLoginRoutesRequireSharedStateOrConfiguredLoginNode(t *testing.T) {
 	tests := []struct {
 		name       string

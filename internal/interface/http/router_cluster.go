@@ -50,7 +50,7 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 		mux.Handle(path, r.createAuthenticatedHandler(next))
 	}
 	r.setupClusterNotificationRoutes(mux)
-	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/public/share/revoke", "/api/v1/"} {
+	for _, path := range []string{"/api/v1/public/share/user/", "/api/v1/public/share/resource/", "/api/v1/public/share/create-from-resource", "/api/v1/"} {
 		mux.HandleFunc(path, http.NotFound)
 	}
 	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)
