@@ -2,6 +2,7 @@ package webdavfs
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
@@ -14,6 +15,83 @@ import (
 
 	xwebdav "golang.org/x/net/webdav"
 )
+
+func TestPropfindSkipsIgnoredEntries(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".__warehouse_staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"router-service.tar.gz", "._router-service.tar.gz", ".DS_Store"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("package"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := &xwebdav.Handler{
+		Prefix:     "/dav",
+		FileSystem: NewUnicodeFileSystem(root),
+		LockSystem: xwebdav.NewMemLS(),
+	}
+	req := httptest.NewRequest("PROPFIND", "/dav/", nil)
+	req.Header.Set("Depth", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != xwebdav.StatusMulti {
+		t.Fatalf("PROPFIND returned %d: %s", response.Code, response.Body.String())
+	}
+	decoder := xml.NewDecoder(strings.NewReader(response.Body.String()))
+	for {
+		_, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("invalid PROPFIND XML: %v\n%s", err, response.Body.String())
+		}
+	}
+	if !strings.Contains(response.Body.String(), "router-service.tar.gz") {
+		t.Fatal("PROPFIND omitted the package")
+	}
+	for _, hidden := range []string{".__warehouse_staging", "._router-service.tar.gz", ".DS_Store", "Internal Server Error"} {
+		if strings.Contains(response.Body.String(), hidden) {
+			t.Fatalf("PROPFIND contains %q: %s", hidden, response.Body.String())
+		}
+	}
+}
+
+func TestReaddirSkipsIgnoredEntriesWithPositiveCount(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"._hidden", "visible-a", ".DS_Store", "visible-b"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := NewUnicodeFileSystem(root).OpenFile(context.Background(), "/", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	seen := make(map[string]bool)
+	for {
+		entries, err := dir.Readdir(1)
+		for _, entry := range entries {
+			if IsIgnoredName(entry.Name()) || seen[entry.Name()] {
+				t.Fatalf("unexpected entry %q", entry.Name())
+			}
+			seen[entry.Name()] = true
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("Readdir(1) returned %d entries, err=%v", len(entries), err)
+		}
+	}
+	if !seen["visible-a"] || !seen["visible-b"] || len(seen) != 2 {
+		t.Fatalf("unexpected visible entries: %v", seen)
+	}
+}
 
 func TestMKCOLCreatesOnlyANewCollection(t *testing.T) {
 	t.Parallel()

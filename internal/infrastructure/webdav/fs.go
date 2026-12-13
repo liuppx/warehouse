@@ -315,7 +315,24 @@ func (f *file) Name() string {
 }
 
 func (f *file) Readdir(count int) ([]os.FileInfo, error) {
-	infos, err := f.File.Readdir(count)
+	var infos []os.FileInfo
+	var err error
+	for {
+		remaining := count
+		if count > 0 {
+			remaining -= len(infos)
+		}
+		var entries []os.FileInfo
+		entries, err = f.File.Readdir(remaining)
+		for _, entry := range entries {
+			if !IsIgnoredName(entry.Name()) {
+				infos = append(infos, entry)
+			}
+		}
+		if err != nil || count <= 0 || len(infos) == count {
+			break
+		}
+	}
 	if err != nil || count > 0 || len(f.virtualEntries) == 0 {
 		return infos, err
 	}
