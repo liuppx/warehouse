@@ -248,6 +248,10 @@ type CompletePart struct {
 }
 
 func (s *MultipartService) Complete(ctx context.Context, owner *user.User, uploadID string, requested []CompletePart) (*ObjectInfo, error) {
+	return s.CompleteWithPublishGuard(ctx, owner, uploadID, requested, nil)
+}
+
+func (s *MultipartService) CompleteWithPublishGuard(ctx context.Context, owner *user.User, uploadID string, requested []CompletePart, beforePublish func() (func(), error)) (*ObjectInfo, error) {
 	if owner == nil || s.repo == nil || s.objects == nil {
 		return nil, fmt.Errorf("multipart service is not configured")
 	}
@@ -297,8 +301,9 @@ func (s *MultipartService) Complete(ctx context.Context, owner *user.User, uploa
 		readers = append(readers, file)
 	}
 	info, err := s.objects.PutForUserWithOptions(ctx, owner, upload.Bucket, upload.ObjectKey, io.MultiReader(readers...), ObjectWriteOptions{
-		ETag:        multipartETag(parts),
-		ContentType: upload.ContentType,
+		ETag:          multipartETag(parts),
+		ContentType:   upload.ContentType,
+		BeforePublish: beforePublish,
 	})
 	if err != nil {
 		return nil, err

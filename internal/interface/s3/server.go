@@ -90,11 +90,28 @@ func (s *Server) ServeObjectRequest(w http.ResponseWriter, req *http.Request) {
 		s.handleListBuckets(w, credential)
 		return
 	}
-	release, ok := middleware.ServeStorageOwner(w, req, credential.OwnerUserID)
-	if !ok {
-		return
+	if req.Method == http.MethodPut || (req.Method == http.MethodPost && req.URL.Query().Get("uploadId") != "") {
+		_, key, valid := splitObjectPath(req.URL.Path)
+		if valid && key != "" {
+			guard, ok := middleware.RouteStorageOwner(w, req, credential.OwnerUserID)
+			if !ok {
+				return
+			}
+			local = middleware.WithStorageOwnerCommitGuard(local, guard)
+		} else {
+			release, ok := middleware.ServeStorageOwner(w, req, credential.OwnerUserID)
+			if !ok {
+				return
+			}
+			defer release()
+		}
+	} else {
+		release, ok := middleware.ServeStorageOwner(w, req, credential.OwnerUserID)
+		if !ok {
+			return
+		}
+		defer release()
 	}
-	defer release()
 	s.handleObject(w, local, credential)
 }
 
@@ -311,13 +328,28 @@ func (s *Server) handleObject(w http.ResponseWriter, req *http.Request, credenti
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		info, err := s.objects.PutForUserWithOptions(req.Context(), owner, bucket, key, req.Body, service.ObjectWriteOptions{
+		ownerPinRejected := false
+		writeOptions := service.ObjectWriteOptions{
 			ExpectedMD5:    req.Header.Get("Content-MD5"),
 			ExpectedSHA256: req.Header.Get("X-Amz-Checksum-Sha256"),
 			ExpectedCRC32:  req.Header.Get("X-Amz-Checksum-Crc32"),
 			ContentType:    req.Header.Get("Content-Type"),
-		})
+		}
+		if middleware.HasStorageOwnerRouting(req.Context()) {
+			writeOptions.BeforePublish = func() (func(), error) {
+				release, ok := middleware.PinStorageOwnerCommit(w, req)
+				if !ok {
+					ownerPinRejected = true
+					return nil, errors.New("storage owner commit pin rejected")
+				}
+				return release, nil
+			}
+		}
+		info, err := s.objects.PutForUserWithOptions(req.Context(), owner, bucket, key, req.Body, writeOptions)
 		if err != nil {
+			if ownerPinRejected {
+				return
+			}
 			s.writeObjectError(w, err)
 			return
 		}
@@ -473,8 +505,23 @@ func (s *Server) handleCompleteMultipart(w http.ResponseWriter, req *http.Reques
 	for _, part := range request.Parts {
 		parts = append(parts, service.CompletePart{PartNumber: part.PartNumber, ETag: strings.Trim(part.ETag, `"`)})
 	}
-	info, err := s.multipart.Complete(req.Context(), owner, uploadID, parts)
+	ownerPinRejected := false
+	var beforePublish func() (func(), error)
+	if middleware.HasStorageOwnerRouting(req.Context()) {
+		beforePublish = func() (func(), error) {
+			release, ok := middleware.PinStorageOwnerCommit(w, req)
+			if !ok {
+				ownerPinRejected = true
+				return nil, errors.New("storage owner commit pin rejected")
+			}
+			return release, nil
+		}
+	}
+	info, err := s.multipart.CompleteWithPublishGuard(req.Context(), owner, uploadID, parts, beforePublish)
 	if err != nil {
+		if ownerPinRejected {
+			return
+		}
 		s.writeObjectError(w, err)
 		return
 	}
