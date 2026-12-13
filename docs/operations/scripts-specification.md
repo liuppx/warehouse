@@ -9,7 +9,7 @@
 | `config_backup.sh` | 备份当前部署目录下的配置文件，并生成加密压缩包 | `bash scripts/config_backup.sh` |
 | `upgrade.sh` | 通过 `copy-config` 阶段把当前版本的 `config.yaml` 复制到目标版本目录，并执行其他升级钩子 | `bash scripts/upgrade.sh copy-config <current-dir> <target-dir>` |
 | `health-check.sh` | 执行 Warehouse 存活、就绪和依赖健康检查 | `bash scripts/health-check.sh --level readiness` |
-| `local.sh` | 基于现有 `config.yaml` 生成本地 active/standby 调试配置并启动服务 | `bash scripts/local.sh active` |
+| `local.sh` | 基于现有 `config.yaml` 生成本地双实例复制调试配置并启动服务 | `bash scripts/local.sh active` |
 | `merge.sh` | 同步分支、推送当前分支并辅助创建 GitHub Pull Request | `bash scripts/merge.sh` |
 | `mount_davfs.sh` | 挂载或配置 WebDAV 目录到本地文件系统 | `bash scripts/mount_davfs.sh mount <url> <mount_point> <username> [password]` |
 | `package.sh` | 构建前端和后端产物，并生成发布安装包 | `bash scripts/package.sh [vX.Y.Z]` |
@@ -91,7 +91,7 @@ bash scripts/health-check.sh --base-url http://localhost:6065 --timeout 10
 
 ## `local.sh`
 
-用于本地调试 active/standby 双实例。脚本会基于项目根目录下已有的 `config.yaml` 生成本地临时配置，并以前台方式执行 `go run ./cmd/warehouse -c <generated-config>`。
+用于开发环境验证旧式双实例复制代码路径，不是生产部署或故障切换流程。脚本会基于项目根目录下已有的 `config.yaml` 生成本地临时配置，并以前台方式执行 `go run ./cmd/warehouse -c <generated-config>`。
 
 用法：
 

@@ -61,6 +61,8 @@ sequenceDiagram
 6. **WebDAV 处理**：
    - 使用自定义 `UnicodeFileSystem`，确保 Unicode 路径正确处理
    - 使用内存锁 `webdav.NewMemLS()`
+   - 集群模式下，普通 `PUT` 先写入目标目录下隐藏的 `.__warehouse_staging` 暂存目录，取得存储所有者写锁后再原子发布最终文件；失败请求会清理暂存文件，超过 24 小时的遗留普通文件会在后续上传时清理
+   - 暂存目录及系统忽略文件不会出现在 `PROPFIND` 和目录读取结果中
 7. **删除行为**：`DELETE` 默认移动到回收站目录 `.recycle` 并记录数据库；apps 下 `backup.__sync_*` 系统运行态对象直接硬删除。
 8. **用量更新**：对主写路径成功操作按 delta 更新 `used_space`；回收站永久删除 / 清空回收站时释放对应额度。
 
