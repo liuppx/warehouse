@@ -503,7 +503,11 @@ func (c *Container) authAssetSpaceManager() *assetspace.Manager {
 // initHandlers 初始化处理器
 func (c *Container) initHandlers() error {
 	// 健康检查处理器
-	readinessChecker := apphealth.NewReadinessChecker(c.DB.DB, c.Config.WebDAV.Directory, c.sharedLoginState)
+	var redisPinger apphealth.Pinger
+	if c.sharedLoginState != nil {
+		redisPinger = c.sharedLoginState
+	}
+	readinessChecker := apphealth.NewReadinessChecker(c.DB.DB, c.Config.WebDAV.Directory, redisPinger)
 	c.HealthHandler = handler.NewHealthHandler(c.Logger, readinessChecker)
 
 	// 创建配额处理器
