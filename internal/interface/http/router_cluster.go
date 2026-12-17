@@ -61,6 +61,16 @@ func (r *Router) setupClusterStorage(mux *http.ServeMux) {
 // shared database. File operations are registered separately so they can pass
 // through storage-owner routing before touching a local filesystem.
 func (r *Router) setupClusterMetadataRoutes(mux *http.ServeMux) {
+	// User administration is backed by shared database metadata, so these routes
+	// must be available on every cluster node just like the user info endpoint.
+	if r.adminUserHandler != nil {
+		mux.Handle("/api/v1/admin/users/list", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleList)))
+		mux.Handle("/api/v1/admin/users/create", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleCreate)))
+		mux.Handle("/api/v1/admin/users/update", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleUpdate)))
+		mux.Handle("/api/v1/admin/users/delete", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleDelete)))
+		mux.Handle("/api/v1/admin/users/reset-password", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleResetPassword)))
+	}
+
 	if r.assetToolHandler != nil {
 		mux.Handle("/api/v1/public/tools/warehouse", r.createAuthenticatedHandler(withCurrentStorageOwner(r.assetToolHandler.HandleCatalog)))
 		mux.Handle("/api/v1/public/tools/warehouse/call", r.createAuthenticatedHandler(withCurrentStorageOwner(r.assetToolHandler.HandleCall)))

@@ -64,6 +64,36 @@ func TestClusterNotificationReadRoutesRequireAuthentication(t *testing.T) {
 	}
 }
 
+func TestClusterAdminUserRoutesAreRegisteredAndRequireAuthentication(t *testing.T) {
+	logger := zap.NewNop()
+	router := &Router{
+		config: &config.Config{
+			WebDAV:   config.WebDAVConfig{Prefix: "/dav"},
+			Security: config.SecurityConfig{AdminAddresses: []string{"0xadmin"}},
+		},
+		logger:           logger,
+		adminUserHandler: handler.NewAdminUserHandler(logger, nil, nil),
+	}
+	mux := http.NewServeMux()
+	router.setupClusterMetadataRoutes(mux)
+
+	for _, path := range []string{
+		"/api/v1/admin/users/list",
+		"/api/v1/admin/users/create",
+		"/api/v1/admin/users/update",
+		"/api/v1/admin/users/delete",
+		"/api/v1/admin/users/reset-password",
+	} {
+		t.Run(path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("expected registered admin route to require authentication, got %d", recorder.Code)
+			}
+		})
+	}
+}
+
 func TestClusterShareRevokeRouteIsRegisteredOnceAndRequiresAuthentication(t *testing.T) {
 	logger := zap.NewNop()
 	router := &Router{
