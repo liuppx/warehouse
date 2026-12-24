@@ -300,6 +300,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/integrations/authorizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前用户批准的集成授权 */
+        get: operations["listIntegrationAuthorizations"];
+        put?: never;
+        /** 由已登记应用创建待用户确认的资产授权 */
+        post: operations["createIntegrationAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/requests/{requestid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查看待用户确认的最小申请摘要 */
+        get: operations["getIntegrationAuthorizationRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/authorizations/{authorizationid}:approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 用户确认并限定应用资产授权 */
+        post: operations["approveIntegrationAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/authorizations/{authorizationid}:deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 用户拒绝应用资产授权 */
+        post: operations["denyIntegrationAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/authorizations/{authorizationid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前用户的授权详情 */
+        get: operations["getIntegrationAuthorization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/codes:exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 将一次性授权码交换为短期 scoped Tool credential */
+        post: operations["exchangeIntegrationAuthorizationCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/authorizations/{authorizationid}:revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 当前 Warehouse 用户撤销自己的集成授权 */
+        post: operations["revokeUserIntegrationAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/integrations/clients/authorizations/{authorizationid}:revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 已登记集成应用撤销自己创建的授权 */
+        post: operations["revokeClientIntegrationAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/tools/credentials/{id}/rotate": {
         parameters: {
             query?: never;
@@ -1631,6 +1768,95 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        IntegrationError: {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "GONE" | "TOO_MANY_REQUESTS" | "INTERNAL_ERROR" | "SERVICE_UNAVAILABLE";
+            message: string;
+            request_id: string;
+        };
+        IntegrationAuthorizationCreateRequest: {
+            /** Format: uri */
+            redirectUri: string;
+            state: string;
+            codeChallenge: string;
+            /** @constant */
+            codeChallengeMethod: "S256";
+            scopes: ("asset:read" | "asset:write")[];
+            /** @enum {integer} */
+            expiresIn: 86400 | 604800 | 2592000;
+        };
+        IntegrationAuthorizationCreateResponse: {
+            id: string;
+            requestId: string;
+            /** Format: uri */
+            authorizationUrl: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: date-time */
+            maxExpiresAt: string;
+        };
+        IntegrationAuthorizationRequestSummary: {
+            id: string;
+            clientId: string;
+            clientName: string;
+            scopes: ("asset:read" | "asset:write")[];
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: date-time */
+            maxExpiresAt: string;
+            /** @enum {string} */
+            status: "pending" | "expired";
+        };
+        IntegrationAuthorizationApproveRequest: {
+            scopes: ("asset:read" | "asset:write")[];
+            pathPrefixes: string[];
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        IntegrationAuthorizationDecisionResponse: {
+            id: string;
+            /** @enum {string} */
+            status: "approved" | "denied";
+            /** Format: uri */
+            redirectUrl: string;
+        };
+        IntegrationAuthorization: {
+            id: string;
+            clientId: string;
+            clientName: string;
+            /** @enum {string} */
+            status: "pending" | "approved" | "denied" | "active" | "expired" | "revoked";
+            scopes: ("asset:read" | "asset:write")[];
+            pathPrefixes: string[];
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        IntegrationAuthorizationList: {
+            items: components["schemas"]["IntegrationAuthorization"][];
+            nextPageToken: string | null;
+        };
+        IntegrationCodeExchangeRequest: {
+            code: string;
+            /** Format: uri */
+            redirectUri: string;
+            codeVerifier: string;
+        };
+        IntegrationCodeExchangeResponse: {
+            authorizationId: string;
+            credentialId: string;
+            secret: string;
+            scopes: ("asset:read" | "asset:write")[];
+            pathPrefixes: string[];
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        IntegrationAuthorizationRevoked: {
+            id: string;
+            /** @constant */
+            status: "revoked";
+        };
         UnifiedError: {
             /** @description 稳定错误码 */
             error: string;
@@ -2286,6 +2512,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description 按夜莺规范返回稳定错误码与 request ID */
+        IntegrationError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["IntegrationError"];
+            };
+        };
         /** @description 请求参数无效 */
         SDKBadRequest: {
             headers: {
@@ -2373,6 +2608,7 @@ export interface components {
     parameters: {
         /** @example /services/knowledge/artifacts/report.md */
         AssetObjectPath: string;
+        IdempotencyKey: string;
     };
     requestBodies: {
         IDRequest: {
@@ -2933,6 +3169,249 @@ export interface operations {
             };
             400: components["responses"]["AssetToolError"];
             401: components["responses"]["AssetToolError"];
+        };
+    };
+    listIntegrationAuthorizations: {
+        parameters: {
+            query?: {
+                clientId?: string;
+                status?: string;
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 分页授权列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationList"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+        };
+    };
+    createIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntegrationAuthorizationCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 待确认授权请求 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationCreateResponse"];
+                };
+            };
+            400: components["responses"]["IntegrationError"];
+            401: components["responses"]["IntegrationError"];
+            409: components["responses"]["IntegrationError"];
+        };
+    };
+    getIntegrationAuthorizationRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 授权申请摘要 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationRequestSummary"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+        };
+    };
+    approveIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                authorizationid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntegrationAuthorizationApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description 用户已批准 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationDecisionResponse"];
+                };
+            };
+            400: components["responses"]["IntegrationError"];
+            401: components["responses"]["IntegrationError"];
+            403: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+            409: components["responses"]["IntegrationError"];
+            410: components["responses"]["IntegrationError"];
+        };
+    };
+    denyIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                authorizationid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 用户已拒绝 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationDecisionResponse"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+            409: components["responses"]["IntegrationError"];
+        };
+    };
+    getIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                authorizationid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 授权详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorization"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+        };
+    };
+    exchangeIntegrationAuthorizationCode: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntegrationCodeExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description 凭证 secret 只在本次响应和十分钟幂等恢复窗口内返回 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationCodeExchangeResponse"];
+                };
+            };
+            400: components["responses"]["IntegrationError"];
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+            409: components["responses"]["IntegrationError"];
+            410: components["responses"]["IntegrationError"];
+        };
+    };
+    revokeUserIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                authorizationid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 授权已撤销，关联凭证立即失效 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationRevoked"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
+        };
+    };
+    revokeClientIntegrationAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                authorizationid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 授权已撤销 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationAuthorizationRevoked"];
+                };
+            };
+            401: components["responses"]["IntegrationError"];
+            404: components["responses"]["IntegrationError"];
         };
     };
     rotateWarehouseToolCredential: {

@@ -132,6 +132,7 @@ func (r *Router) setupClusterNotificationRoutes(mux *http.ServeMux) {
 }
 
 func (r *Router) setupClusterCredentialRoutes(mux *http.ServeMux) {
+	r.setupIntegrationRoutes(mux, true)
 	if r.webdavAccessKeyHandler != nil {
 		mux.Handle("/api/v1/public/webdav/access-keys/list", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleList)))
 		mux.Handle("/api/v1/public/webdav/access-keys/create", r.createAuthenticatedHandler(http.HandlerFunc(r.webdavAccessKeyHandler.HandleCreate)))

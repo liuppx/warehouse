@@ -103,6 +103,7 @@ type Container struct {
 	S3CredentialHandler    *handler.S3CredentialHandler
 	UploadSessionHandler   *handler.UploadSessionHandler
 	ToolCredentialHandler  *handler.ToolCredentialHandler
+	IntegrationHandler     *handler.IntegrationHandler
 
 	// HTTP
 	Router   *http.Router
@@ -610,6 +611,11 @@ func (c *Container) initHandlers() error {
 	}
 	c.UploadSessionHandler = handler.NewUploadSessionHandler(c.UploadSessionService, c.Logger)
 	c.ToolCredentialHandler = handler.NewToolCredentialHandler(c.ToolCredentialRepo, c.Logger)
+	integrationHandler, err := handler.NewIntegrationHandler(c.Config, c.DB.DB, c.ObjectService, c.Logger)
+	if err != nil {
+		return fmt.Errorf("initialize integration authorization handler: %w", err)
+	}
+	c.IntegrationHandler = integrationHandler
 
 	c.Logger.Info("handlers initialized")
 
@@ -644,6 +650,7 @@ func (c *Container) initHTTP() error {
 		c.ToolCredentialHandler,
 		c.Logger,
 	)
+	c.Router.SetIntegrationHandler(c.IntegrationHandler)
 	if c.Config.S3.Enabled {
 		c.S3Server = s3.NewServer(c.Config.S3, c.S3CredentialResolver, c.ObjectService, c.UserRepository, c.MultipartService, c.Logger)
 	}

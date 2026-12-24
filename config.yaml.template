@@ -112,6 +112,24 @@ identity:
   session_ttl: 5m
   identity_trust_dir: "/data/node"
 
+# Server-to-server integrations. Leave clients empty until an application is
+# registered. Secret hashes are base64(SHA-256(client secret)). The AES key is
+# provided only via WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY.
+integrations:
+  public_url: "https://warehouse.example"
+  clients: []
+  # Example registration:
+  # clients:
+  #   - id: "knowledge"
+  #     name: "Knowledge"
+  #     secret_hash: "<base64 SHA-256 digest>"
+  #     redirect_uris:
+  #       - "https://knowledge.example/warehouse/authorize/callback"
+  #       - "http://localhost:8002/warehouse/authorize/callback"
+  #     allowed_scopes:
+  #       - "asset:read"
+  #       - "asset:write"
+
 # Email / Notification Delivery Configuration
 email:
   enabled: false

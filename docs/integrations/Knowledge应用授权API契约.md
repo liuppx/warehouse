@@ -1,12 +1,12 @@
 # Knowledge 应用授权 API 契约
 
-状态：跨服务设计稿，尚未实现
+状态：跨服务实现已在本地完成，尚待 Knowledge 与 Warehouse PR 更新及 CI 验证，尚未部署
 
-日期：2026-12-24
+日期：2026-12-23
 
 本文定义 Warehouse 如何让 Knowledge 从自己的产品流程发起目录授权，并由 Warehouse 用户确认。路径、方法、错误码遵循夜莺社区《后端接口规范》。Knowledge 消费侧流程与本契约配套维护在 knowledge 仓库的 docs/integrations/Warehouse应用授权API契约.md。
 
-本文只定义新接口。Warehouse 现有用户自助管理 Tool credential 的接口继续保持现有语义，不作为 Knowledge 跨应用授权流程的替代品。
+本文记录当前实现契约。API 定义已同步到 Warehouse OpenAPI。PR 合并和部署完成前，不能将此流程描述为已在生产环境上线。Warehouse 现有用户自助管理 Tool credential 的接口保持现有语义，并与 Knowledge 跨应用授权流程分开。
 
 ## 1. 流程与状态
 
@@ -51,23 +51,45 @@ POST /api/v1/public/integrations/authorizations
       "expiresIn": 2592000
     }
 
-redirectUri 必须与 client 注册记录精确匹配。scopes 为允许 scope 的非空子集。expiresIn 允许 86400、604800 或 2592000 秒，默认 2592000 秒。该请求不指定最终资产路径。
+redirectUri 必须与 client 注册记录精确匹配。scopes 为允许 scope 的非空子集。expiresIn 表示批准后凭证的最长有效期，只允许 86400、604800 或 2592000 秒，默认 2592000 秒。该请求不指定最终资产路径。授权请求本身有效 10 分钟，与凭证有效期分开。
 
 成功响应 201 Created：
 
     {
       "id": "war_01J...",
-      "authorizationUrl": "https://warehouse.example/authorize?request_id=...",
-      "expiresAt": "2026-12-24T10:10:00Z"
+      "requestId": "<至少 256 位随机、不含敏感信息的 opaque 值>",
+      "authorizationUrl": "https://warehouse.example/authorize?requestid=...",
+      "expiresAt": "2026-12-24T10:10:00Z",
+      "maxExpiresAt": "2027-01-23T10:00:00Z"
     }
 
 同一 client 和 Idempotency-Key 的重试返回同一请求，不重复创建。
+
+`requestId` 与数据库授权 ID 分离，至少有 256 位随机熵。授权页面用它读取最小的待审批摘要。它只允许读取应用名称、申请 scopes、过期时间和 pending 状态，不泄露用户资料、PKCE challenge、Knowledge state 或凭证信息。请求 ID 不代表批准，批准仍要求 Warehouse 用户 JWT。审批成功后，当前登录用户成为授权 owner。
 
 ## 4. 用户查看与批准
 
 授权页面是浏览器页面路由，不是 API。Warehouse 页面应显示应用名称、wallet owner、用户选择的目录、scope 和有效期。拒绝与批准都需要用户明确操作。
 
-### 4.1 查询当前用户授权
+### 4.1 查询待审批请求
+
+GET /api/v1/public/integrations/requests/{requestid}
+
+鉴权：Warehouse 用户 JWT。待审批请求尚无 owner，任何已登录用户都可以读取最小申请摘要。批准时当前登录用户成为 owner，并须通过 Warehouse 自身的资产路径权限检查。响应同时返回 10 分钟请求有效期 `expiresAt` 与凭证有效期上限 `maxExpiresAt`。
+
+成功响应：
+
+    {
+      "id": "war_01J...",
+      "clientId": "knowledge",
+      "clientName": "Knowledge",
+      "scopes": ["asset:read"],
+      "expiresAt": "2026-12-23T10:10:00Z",
+      "maxExpiresAt": "2027-01-22T10:00:00Z",
+      "status": "pending"
+    }
+
+### 4.2 查询当前用户授权
 
 GET /api/v1/public/integrations/authorizations
 
@@ -92,11 +114,11 @@ GET /api/v1/public/integrations/authorizations/{authorizationid}
 
 响应不包含 Tool credential secret。
 
-### 4.2 批准
+### 4.3 批准
 
 POST /api/v1/public/integrations/authorizations/{authorizationid}:approve
 
-鉴权：Warehouse 用户 JWT。用户选择的路径必须存在且属于其当前可访问范围。批准 scope 只能等于或小于请求 scope，批准有效期不得晚于请求的有效期。
+鉴权：Warehouse 用户 JWT。用户选择的路径必须存在且属于其当前可访问范围。批准 scope 只能等于或小于请求 scope，批准有效期不得晚于请求中的凭证有效期上限 `maxExpiresAt`。
 
 请求体：
 
@@ -111,12 +133,12 @@ POST /api/v1/public/integrations/authorizations/{authorizationid}:approve
     {
       "id": "war_01J...",
       "status": "approved",
-      "redirectUrl": "https://knowledge.example/warehouse/authorize/callback?code=...&state=..."
+      "redirectUrl": "https://knowledge.example/warehouse/authorize/callback#code=...&state=..."
     }
 
-redirectUrl 只能指向登记的 redirectUri。Warehouse 不得把 code 写入第三方域名、日志或其他返回字段。
+redirectUrl 只能指向登记的 redirectUri。code 和 state 放在 URL fragment 中，避免进入 HTTP 请求日志和 Referer。Warehouse 不得把 code 写入第三方域名、日志或其他返回字段。Knowledge 回调页读取 fragment 后应立即清除地址栏参数。
 
-### 4.3 拒绝
+### 4.4 拒绝
 
 POST /api/v1/public/integrations/authorizations/{authorizationid}:deny
 
@@ -161,7 +183,7 @@ Warehouse 必须原子地验证并消费 code，校验 client、redirect URI、�
 
 POST /api/v1/public/integrations/authorizations/{authorizationid}:revoke
 
-鉴权：Knowledge OAuth confidential client，使用 HTTP Basic。Warehouse 只允许该授权所属的 client 撤销。操作幂等，成功响应：
+鉴权：Warehouse 用户 JWT。Warehouse 只允许当前授权 owner 撤销。操作幂等，成功响应：
 
     {
       "id": "war_01J...",
@@ -169,6 +191,12 @@ POST /api/v1/public/integrations/authorizations/{authorizationid}:revoke
     }
 
 用户也可在 Warehouse 的授权管理界面撤销 Knowledge。Tool credential 检查必须引用授权状态，确保撤销后后续 Tool 调用立即失败。撤销接口不得返回或重新签发 secret。
+
+Knowledge OAuth confidential client 通过独立路径撤销自己创建的授权：
+
+POST /api/v1/public/integrations/clients/authorizations/{authorizationid}:revoke
+
+鉴权：HTTP Basic。Warehouse 只允许匹配授权 client 撤销。两个主体使用分开的路径，避免鉴权方式分派歧义。
 
 ## 7. 错误、限流和审计
 
@@ -195,6 +223,8 @@ POST /api/v1/public/integrations/authorizations/{authorizationid}:revoke
 
 Warehouse 审计授权请求、批准、拒绝、交换、Tool 调用和撤销，记录 client、用户、scope、path prefix、结果及 request ID。不得记录 client secret、Tool secret、authorization code、PKCE verifier 或完整敏感请求体。新接口必须按社区规范实施认证、限流和审计。
 
+Warehouse 配置模板登记每个 OAuth client 的 ID、client secret 的 SHA-256 校验值、固定 redirect URI allowlist 和允许 scopes。Warehouse 不保存可恢复的 client secret。交换响应的 10 分钟加密重放窗口使用专用 AES-256-GCM master key。该密钥与 Tool secret 哈希分离，由部署配置提供。轮换前应等待全部未过期幂等重放记录超过 10 分钟。
+
 ## 8. 验收条件
 
 - 未认证、无权用户不能查看、批准或撤销其他用户的授权。
@@ -209,6 +239,13 @@ Warehouse 审计授权请求、批准、拒绝、交换、Tool 调用和撤销�
 
 ## 9. OpenAPI 与兼容策略
 
-本文件是设计稿。Warehouse 路由实现后，需把所有已上线接口写入 docs/openapi/warehouse.openapi.yaml，使用 OpenAPI 描述鉴权、请求、响应、错误和状态码，并通过仓库 OpenAPI 检查。设计阶段不应将未实现路由加入运行时 OpenAPI。
+本文件记录当前实现契约。所有新接口已写入 docs/openapi/warehouse.openapi.yaml，OpenAPI 描述鉴权、请求、响应、错误和状态码，并通过仓库 lint。PR 合并和部署前不能描述为生产环境已经可用。
 
-所有路由新增于 /api/v1/public，不改变现有 Warehouse API 语义。后续删除或变更已发布字段时，应按社区 API 规范评估兼容性并提供迁移安排。
+所有路由新增于 /api/v1/public，不改变现有 Warehouse API 语义。Warehouse 模板需配置 `integrations.public_url`、Knowledge client 注册信息，并通过 `WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY` 提供 32 字节 base64 编码的独立密钥。可按以下方式生成密钥和 client secret 摘要：
+
+```sh
+openssl rand -base64 32
+printf '%s' "$KNOWLEDGE_OAUTH_CLIENT_SECRET" | openssl dgst -sha256 -binary | base64
+```
+
+client secret 明文只配置在 Knowledge 服务端。摘要配置在 Warehouse 的 `integrations.clients[].secret_hash`。redirect URI 必须在两边逐字匹配。生产 redirect URI 与 Warehouse public URL 必须使用 HTTPS。后续删除或变更已发布字段时，应按社区 API 规范评估兼容性并提供迁移安排。

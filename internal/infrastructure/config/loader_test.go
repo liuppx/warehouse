@@ -1,12 +1,69 @@
 package config
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestValidateIntegrationsAcceptsRegisteredClient(t *testing.T) {
+	loader := NewLoader()
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	secretHash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	cfg := DefaultConfig()
+	cfg.Integrations.PublicURL = "https://warehouse.example/"
+	cfg.Integrations.ExchangeMasterKey = key
+	cfg.Integrations.Clients = []IntegrationClientConfig{{
+		ID: "knowledge", Name: "Knowledge", SecretHash: secretHash,
+		RedirectURIs:  []string{"https://knowledge.example/warehouse/authorize/callback", "http://localhost:8002/warehouse/authorize/callback"},
+		AllowedScopes: []string{"asset:read", "asset:write"},
+	}}
+	if err := loader.validateIntegrations(cfg); err != nil {
+		t.Fatalf("expected integration client config to validate, got %v", err)
+	}
+	if cfg.Integrations.PublicURL != "https://warehouse.example" {
+		t.Fatalf("expected public URL normalization, got %q", cfg.Integrations.PublicURL)
+	}
+}
+
+func TestValidateIntegrationsRejectsUnsafeOrIncompleteConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{name: "missing exchange key", mutate: func(cfg *Config) {
+			cfg.Integrations.PublicURL = "https://warehouse.example"
+			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
+		}},
+		{name: "nonlocal HTTP callback", mutate: func(cfg *Config) {
+			cfg.Integrations.PublicURL = "https://warehouse.example"
+			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"http://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
+		}},
+		{name: "public URL cannot embed credentials", mutate: func(cfg *Config) {
+			cfg.Integrations.PublicURL = "https://operator:secret@warehouse.example"
+			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
+		}},
+		{name: "unsupported scope", mutate: func(cfg *Config) {
+			cfg.Integrations.PublicURL = "https://warehouse.example"
+			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:delete"}}}
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			test.mutate(cfg)
+			if err := NewLoader().validateIntegrations(cfg); err == nil {
+				t.Fatal("expected invalid integration configuration to be rejected")
+			}
+		})
+	}
+}
 
 func TestValidateSharedLoginStateURL(t *testing.T) {
 	for _, url := range []string{"redis://127.0.0.1:6379/0", "rediss://redis.example/0"} {

@@ -156,6 +156,67 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS warehouse_integration_authorizations (
+			id VARCHAR(50) PRIMARY KEY,
+			request_id VARCHAR(100) NOT NULL UNIQUE,
+			client_id VARCHAR(120) NOT NULL,
+			owner_user_id VARCHAR(50) NULL REFERENCES users(id) ON DELETE CASCADE,
+			redirect_uri TEXT NOT NULL,
+			state TEXT NOT NULL,
+			code_challenge VARCHAR(128) NOT NULL,
+			requested_scopes TEXT[] NOT NULL,
+			requested_access_expires_at TIMESTAMP NOT NULL,
+			approved_scopes TEXT[] NOT NULL DEFAULT '{}',
+			path_prefixes TEXT[] NOT NULL DEFAULT '{}',
+			status VARCHAR(20) NOT NULL DEFAULT 'pending',
+			request_expires_at TIMESTAMP NOT NULL,
+			access_expires_at TIMESTAMP NULL,
+			code_hash TEXT NULL UNIQUE,
+			code_expires_at TIMESTAMP NULL,
+			code_consumed_at TIMESTAMP NULL,
+			create_idempotency_hash TEXT NULL,
+			create_request_hash TEXT NULL,
+			approval_idempotency_hash TEXT NULL,
+			approval_request_hash TEXT NULL,
+			approval_response_ciphertext TEXT NULL,
+			exchange_idempotency_hash TEXT NULL,
+			exchange_request_hash TEXT NULL,
+			exchange_response_ciphertext TEXT NULL,
+			exchange_response_expires_at TIMESTAMP NULL,
+			credential_id VARCHAR(50) NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+			UNIQUE(client_id, create_idempotency_hash)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_owner_status
+			ON warehouse_integration_authorizations(owner_user_id, status, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_request_expiry
+			ON warehouse_integration_authorizations(status, request_expires_at)`,
+		`ALTER TABLE warehouse_tool_credentials
+			ADD COLUMN IF NOT EXISTS integration_authorization_id VARCHAR(50) NULL REFERENCES warehouse_integration_authorizations(id) ON DELETE SET NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_tool_credential_integration_authorization
+			ON warehouse_tool_credentials(integration_authorization_id) WHERE integration_authorization_id IS NOT NULL`,
+		`CREATE TABLE IF NOT EXISTS warehouse_integration_audits (
+			id VARCHAR(50) PRIMARY KEY,
+			authorization_id VARCHAR(50) NULL REFERENCES warehouse_integration_authorizations(id) ON DELETE SET NULL,
+			client_id VARCHAR(120) NOT NULL DEFAULT '',
+			owner_user_id VARCHAR(50) NULL,
+			action VARCHAR(40) NOT NULL,
+			scopes TEXT[] NOT NULL DEFAULT '{}',
+			path_prefixes TEXT[] NOT NULL DEFAULT '{}',
+			outcome VARCHAR(40) NOT NULL,
+			request_id VARCHAR(128) NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_audits_owner
+			ON warehouse_integration_audits(owner_user_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS warehouse_integration_rate_limits (
+			bucket_key VARCHAR(128) PRIMARY KEY,
+			request_count INTEGER NOT NULL,
+			expires_at TIMESTAMP NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_rate_limits_expiry
+			ON warehouse_integration_rate_limits(expires_at)`,
 		`CREATE TABLE IF NOT EXISTS warehouse_tool_credential_audits (
 			id VARCHAR(50) PRIMARY KEY,
 			credential_id VARCHAR(50) NOT NULL REFERENCES warehouse_tool_credentials(id) ON DELETE CASCADE,

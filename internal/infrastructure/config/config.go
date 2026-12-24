@@ -6,20 +6,21 @@ import (
 
 // Config 应用配置
 type Config struct {
-	Server      ServerConfig      `yaml:"server"`
-	Redis       RedisConfig       `yaml:"redis"`
-	Database    DatabaseConfig    `yaml:"database"` // 新增
-	Node        NodeConfig        `yaml:"node"`
-	Replication ReplicationConfig `yaml:"replication"`
-	Quota       QuotaConfig       `yaml:"quota"`
-	S3          S3Config          `yaml:"s3"`
-	WebDAV      WebDAVConfig      `yaml:"webdav"`
-	Web3        Web3Config        `yaml:"web3"`
-	Identity    IdentityConfig    `yaml:"identity"`
-	Email       EmailConfig       `yaml:"email"`
-	Security    SecurityConfig    `yaml:"security"`
-	CORS        CORSConfig        `yaml:"cors"`
-	Log         LogConfig         `yaml:"log"`
+	Server       ServerConfig       `yaml:"server"`
+	Redis        RedisConfig        `yaml:"redis"`
+	Database     DatabaseConfig     `yaml:"database"` // 新增
+	Node         NodeConfig         `yaml:"node"`
+	Replication  ReplicationConfig  `yaml:"replication"`
+	Quota        QuotaConfig        `yaml:"quota"`
+	S3           S3Config           `yaml:"s3"`
+	WebDAV       WebDAVConfig       `yaml:"webdav"`
+	Web3         Web3Config         `yaml:"web3"`
+	Identity     IdentityConfig     `yaml:"identity"`
+	Integrations IntegrationsConfig `yaml:"integrations"`
+	Email        EmailConfig        `yaml:"email"`
+	Security     SecurityConfig     `yaml:"security"`
+	CORS         CORSConfig         `yaml:"cors"`
+	Log          LogConfig          `yaml:"log"`
 }
 
 // RedisConfig controls optional shared authentication state.
@@ -126,6 +127,22 @@ type IdentityConfig struct {
 	Scope            string        `yaml:"scope"`
 	SessionTTL       time.Duration `yaml:"session_ttl"`
 	IdentityTrustDir string        `yaml:"identity_trust_dir"`
+}
+
+// IntegrationsConfig registers server-to-server OAuth clients that request
+// user-approved, scoped Warehouse asset credentials.
+type IntegrationsConfig struct {
+	PublicURL         string                    `yaml:"public_url"`
+	ExchangeMasterKey string                    `yaml:"-"`
+	Clients           []IntegrationClientConfig `yaml:"clients"`
+}
+
+type IntegrationClientConfig struct {
+	ID            string   `yaml:"id"`
+	Name          string   `yaml:"name"`
+	SecretHash    string   `yaml:"secret_hash"`
+	RedirectURIs  []string `yaml:"redirect_uris"`
+	AllowedScopes []string `yaml:"allowed_scopes"`
 }
 
 // EmailConfig 邮箱验证码登录配置
@@ -264,6 +281,7 @@ func DefaultConfig() *Config {
 			SessionTTL:       5 * time.Minute,
 			IdentityTrustDir: "/data/node",
 		},
+		Integrations: IntegrationsConfig{Clients: []IntegrationClientConfig{}},
 		Email: EmailConfig{
 			Enabled:                false,
 			NodeEmailEnabled:       false,

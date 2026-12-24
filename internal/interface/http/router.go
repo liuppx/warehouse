@@ -35,6 +35,7 @@ type Router struct {
 	s3CredentialHandler    *handler.S3CredentialHandler
 	uploadSessionHandler   *handler.UploadSessionHandler
 	toolCredentialHandler  *handler.ToolCredentialHandler
+	integrationHandler     *handler.IntegrationHandler
 	logger                 *zap.Logger
 	storageOwners          *middleware.StorageOwnerRouter
 	forwardedS3            http.Handler
@@ -47,6 +48,8 @@ func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, re
 }
 
 func (r *Router) SetForwardedS3(h http.Handler) { r.forwardedS3 = h }
+
+func (r *Router) SetIntegrationHandler(h *handler.IntegrationHandler) { r.integrationHandler = h }
 
 // NewRouter 创建路由器
 func NewRouter(
@@ -131,6 +134,45 @@ func (r *Router) setupS3Credentials(mux *http.ServeMux) {
 	}
 }
 
+func (r *Router) setupIntegrationRoutes(mux *http.ServeMux, cluster bool) {
+	if r.integrationHandler == nil {
+		return
+	}
+	userHandler := func(next http.HandlerFunc, storageOwner bool) http.Handler {
+		var endpoint http.Handler = next
+		if cluster && storageOwner {
+			endpoint = withCurrentStorageOwner(next)
+		}
+		return r.createAuthenticatedHandler(endpoint)
+	}
+	const collection = "/api/v1/public/integrations/authorizations"
+	mux.Handle(collection, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodGet:
+			userHandler(r.integrationHandler.HandleList, false).ServeHTTP(w, req)
+		case http.MethodPost:
+			r.integrationHandler.HandleCreate(w, req)
+		default:
+			r.integrationHandler.HandleMethodNotAllowed(w, req)
+		}
+	}))
+	mux.Handle("/api/v1/public/integrations/requests/", userHandler(r.integrationHandler.HandleRequest, false))
+	mux.Handle(collection+"/", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, ":approve"):
+			userHandler(r.integrationHandler.HandleApprove, true).ServeHTTP(w, req)
+		case strings.HasSuffix(req.URL.Path, ":deny"):
+			userHandler(r.integrationHandler.HandleDeny, false).ServeHTTP(w, req)
+		case strings.HasSuffix(req.URL.Path, ":revoke"):
+			userHandler(r.integrationHandler.HandleRevokeUser, false).ServeHTTP(w, req)
+		default:
+			userHandler(r.integrationHandler.HandleDetail, false).ServeHTTP(w, req)
+		}
+	}))
+	mux.Handle("/api/v1/public/integrations/clients/authorizations/", http.HandlerFunc(r.integrationHandler.HandleRevokeClient))
+	mux.Handle("/api/v1/public/integrations/codes:exchange", http.HandlerFunc(r.integrationHandler.HandleExchange))
+}
+
 // Setup 设置路由
 func (r *Router) Setup() http.Handler {
 	mux := http.NewServeMux()
@@ -146,6 +188,7 @@ func (r *Router) Setup() http.Handler {
 		r.setupClusterStorage(mux)
 		return r.applyMiddlewares(r.storageOwners.HandleHTTP(mux, r.forwardedS3))
 	}
+	r.setupIntegrationRoutes(mux, false)
 
 	// API 路由（需要认证）
 	if r.assetsHandler != nil {

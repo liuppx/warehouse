@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -158,6 +159,9 @@ func (l *Loader) overrideFromEnv(config *Config) {
 	if v := os.Getenv("WAREHOUSE_S3_CREDENTIAL_MASTER_KEY"); v != "" {
 		config.S3.CredentialMasterKey = v
 	}
+	if v := os.Getenv("WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY"); v != "" {
+		config.Integrations.ExchangeMasterKey = v
+	}
 	if v := os.Getenv("WEBDAV_PREFIX"); v != "" {
 		config.WebDAV.Prefix = v
 	}
@@ -259,11 +263,86 @@ func (l *Loader) validate(config *Config) error {
 	if err := l.validateIdentity(config); err != nil {
 		return fmt.Errorf("identity config: %w", err)
 	}
+	if err := l.validateIntegrations(config); err != nil {
+		return fmt.Errorf("integrations config: %w", err)
+	}
 	if err := l.validateEmail(config); err != nil {
 		return fmt.Errorf("email config: %w", err)
 	}
 	if err := l.validateDatabase(config); err != nil {
 		return fmt.Errorf("database config: %w", err)
+	}
+	return nil
+}
+
+func (l *Loader) validateIntegrations(config *Config) error {
+	integrations := &config.Integrations
+	integrations.PublicURL = strings.TrimRight(strings.TrimSpace(integrations.PublicURL), "/")
+	if len(integrations.Clients) == 0 {
+		return nil
+	}
+	publicURL, err := url.Parse(integrations.PublicURL)
+	if err != nil || publicURL.Host == "" || publicURL.User != nil || (publicURL.Scheme != "https" && publicURL.Scheme != "http") || publicURL.Path != "" || publicURL.RawQuery != "" || publicURL.Fragment != "" {
+		return errors.New("public_url must be an absolute HTTP(S) origin without a path")
+	}
+	if publicURL.Scheme != "https" && publicURL.Hostname() != "localhost" && publicURL.Hostname() != "127.0.0.1" {
+		return errors.New("public_url must use HTTPS outside localhost")
+	}
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(integrations.ExchangeMasterKey))
+	if err != nil || len(key) != 32 {
+		return errors.New("WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY must be base64-encoded 32-byte AES key")
+	}
+	seenClients := make(map[string]struct{}, len(integrations.Clients))
+	for index := range integrations.Clients {
+		client := &integrations.Clients[index]
+		client.ID = strings.TrimSpace(client.ID)
+		client.Name = strings.TrimSpace(client.Name)
+		if client.ID == "" || client.Name == "" {
+			return errors.New("each client requires id and name")
+		}
+		for _, character := range client.ID {
+			if !(character >= 'a' && character <= 'z') && !(character >= '0' && character <= '9') && character != '.' {
+				return fmt.Errorf("client id %q must contain lowercase letters, digits, or dots", client.ID)
+			}
+		}
+		if _, exists := seenClients[client.ID]; exists {
+			return fmt.Errorf("duplicate client id %q", client.ID)
+		}
+		seenClients[client.ID] = struct{}{}
+		secretHash, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSpace(client.SecretHash))
+		if decodeErr != nil || len(secretHash) != 32 {
+			return fmt.Errorf("client %q secret_hash must be a base64-encoded SHA-256 digest", client.ID)
+		}
+		if len(client.RedirectURIs) == 0 {
+			return fmt.Errorf("client %q requires at least one redirect URI", client.ID)
+		}
+		seenRedirects := map[string]struct{}{}
+		for _, rawRedirect := range client.RedirectURIs {
+			redirect, parseErr := url.Parse(strings.TrimSpace(rawRedirect))
+			if parseErr != nil || redirect.Host == "" || redirect.User != nil || redirect.Fragment != "" || (redirect.Scheme != "https" && redirect.Scheme != "http") {
+				return fmt.Errorf("client %q has an invalid redirect URI", client.ID)
+			}
+			if redirect.Scheme != "https" && redirect.Hostname() != "localhost" && redirect.Hostname() != "127.0.0.1" {
+				return fmt.Errorf("client %q redirect URI must use HTTPS outside localhost", client.ID)
+			}
+			if _, exists := seenRedirects[rawRedirect]; exists {
+				return fmt.Errorf("client %q has a duplicate redirect URI", client.ID)
+			}
+			seenRedirects[rawRedirect] = struct{}{}
+		}
+		if len(client.AllowedScopes) == 0 {
+			return fmt.Errorf("client %q requires at least one allowed scope", client.ID)
+		}
+		seenScopes := map[string]struct{}{}
+		for _, scope := range client.AllowedScopes {
+			if scope != "asset:read" && scope != "asset:write" {
+				return fmt.Errorf("client %q has unsupported scope %q", client.ID, scope)
+			}
+			if _, exists := seenScopes[scope]; exists {
+				return fmt.Errorf("client %q has duplicate scope %q", client.ID, scope)
+			}
+			seenScopes[scope] = struct{}{}
+		}
 	}
 	return nil
 }

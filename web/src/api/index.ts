@@ -230,6 +230,45 @@ export const assetsApi = {
   }
 }
 
+export interface IntegrationAuthorizationRequest {
+  id: string
+  clientId: string
+  clientName: string
+  scopes: string[]
+  expiresAt: string
+  maxExpiresAt: string
+  status: string
+}
+
+export interface IntegrationAuthorizationResult {
+  id: string
+  status: string
+  redirectUrl: string
+}
+
+export const integrationAuthorizationApi = {
+  getRequest(requestId: string) {
+    return request<IntegrationAuthorizationRequest>(`/api/v1/public/integrations/requests/${encodeURIComponent(requestId)}`)
+  },
+  listDirectories(prefix: string) {
+    const query = new URLSearchParams({ prefix, delimiter: '/' })
+    return request<{ prefix: string; objects: Array<{ path: string; isPrefix: boolean }>; prefixes: string[] }>(`/api/v1/public/assets/objects?${query.toString()}`)
+  },
+  approve(id: string, payload: { scopes: string[]; pathPrefixes: string[]; expiresAt: string }, idempotencyKey: string) {
+    return request<IntegrationAuthorizationResult>(`/api/v1/public/integrations/authorizations/${encodeURIComponent(id)}:approve`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: payload
+    })
+  },
+  deny(id: string, idempotencyKey: string) {
+    return request<IntegrationAuthorizationResult>(`/api/v1/public/integrations/authorizations/${encodeURIComponent(id)}:deny`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey }
+    })
+  }
+}
+
 // 回收站项目类型
 export type RecycleItem = OpenAPISchema<'RecycleItem'>
 export type RecycleDirectoryEntry = { name: string; path: string; size: number; isDir: boolean }
