@@ -223,7 +223,7 @@ POST /api/v1/public/integrations/clients/authorizations/{authorizationid}:revoke
 
 Warehouse 审计授权请求、批准、拒绝、交换、Tool 调用和撤销，记录 client、用户、scope、path prefix、结果及 request ID。不得记录 client secret、Tool secret、authorization code、PKCE verifier 或完整敏感请求体。新接口必须按社区规范实施认证、限流和审计。
 
-Warehouse 配置模板登记每个 OAuth client 的 ID、client secret 的 SHA-256 校验值、固定 redirect URI allowlist 和允许 scopes。Warehouse 不保存可恢复的 client secret。交换响应的 10 分钟加密重放窗口使用专用 AES-256-GCM master key。该密钥与 Tool secret 哈希分离，由部署配置提供。轮换前应等待全部未过期幂等重放记录超过 10 分钟。
+Warehouse 的 `config.yaml` 登记每个 OAuth client 的 ID、client secret 的 SHA-256 校验值、固定 redirect URI allowlist 和允许 scopes。Warehouse 不保存可恢复的 client secret。交换响应的 10 分钟加密重放窗口使用 `integrations.exchange_master_key` 中的专用 AES-256-GCM master key。该密钥与 Tool secret 哈希分离。轮换前应等待全部未过期幂等重放记录超过 10 分钟。
 
 ## 8. 验收条件
 
@@ -241,7 +241,7 @@ Warehouse 配置模板登记每个 OAuth client 的 ID、client secret 的 SHA-2
 
 本文件记录当前实现契约。所有新接口已写入 docs/openapi/warehouse.openapi.yaml，OpenAPI 描述鉴权、请求、响应、错误和状态码，并通过仓库 lint。PR 合并和部署前不能描述为生产环境已经可用。
 
-所有路由新增于 /api/v1/public，不改变现有 Warehouse API 语义。Warehouse 模板需配置 `integrations.public_url`、Knowledge client 注册信息，并通过 `WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY` 提供 32 字节 base64 编码的独立密钥。可按以下方式生成密钥和 client secret 摘要：
+所有路由新增于 /api/v1/public，不改变现有 Warehouse API 语义。Warehouse 模板需配置 `integrations.public_url`、Knowledge client 注册信息，以及 `integrations.exchange_master_key` 中的独立 32 字节 base64 编码密钥。该密钥保存在 Warehouse 的 `config.yaml`，生产文件权限应为 `0600`，且在发布和重启间保持不变。可按以下方式生成密钥和 client secret 摘要：
 
 ```sh
 openssl rand -base64 32

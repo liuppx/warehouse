@@ -56,8 +56,9 @@ quota:
 # `s3.enabled` is the YAML default. If WAREHOUSE_S3_ENABLED is set, the
 # environment variable takes precedence over this value. Use the environment
 # variable for deployment-level overrides; do not set both to conflicting values.
-# The credential master key is intentionally environment-only and must remain
-# stable across restarts: WAREHOUSE_S3_CREDENTIAL_MASTER_KEY.
+# Keep the credential master key in this Warehouse config file. It must remain
+# stable across restarts and upgrades or existing S3 credentials cannot be
+# decrypted. Protect the deployed config.yaml with mode 0600.
 s3:
   enabled: false
   address: "127.0.0.1"
@@ -66,6 +67,7 @@ s3:
   cert_file: ""
   key_file: ""
   region: "us-east-1"
+  credential_master_key: "" # base64-encoded 32-byte key, required when S3 is enabled
   read_timeout: 5m
   write_timeout: 5m
   idle_timeout: 60s
@@ -113,10 +115,12 @@ identity:
   identity_trust_dir: "/data/node"
 
 # Server-to-server integrations. Leave clients empty until an application is
-# registered. Secret hashes are base64(SHA-256(client secret)). The AES key is
-# provided only via WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY.
+# registered. Secret hashes are base64(SHA-256(client secret)). Keep the AES
+# key in this Warehouse config file and protect the deployed file with mode
+# 0600. It must remain stable while integration exchange records are retained.
 integrations:
   public_url: "https://warehouse.example"
+  exchange_master_key: "" # base64-encoded 32-byte key, required when clients are registered
   clients: []
   # Example registration:
   # clients:

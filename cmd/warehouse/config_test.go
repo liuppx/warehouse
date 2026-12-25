@@ -9,6 +9,7 @@ import (
 )
 
 func TestLoadConfigDefaultsToConfigYAML(t *testing.T) {
+	t.Setenv("WAREHOUSE_S3_ENABLED", "false")
 	workingDir := t.TempDir()
 	configPath := filepath.Join(workingDir, "config.yaml")
 	contents := "server:\n  port: 7070\nwebdav:\n  directory: \"" + filepath.Join(workingDir, "data") + "\"\nweb3:\n  jwt_secret: \"0123456789abcdef0123456789abcdef\"\n"

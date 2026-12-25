@@ -84,7 +84,8 @@ type QuotaConfig struct {
 }
 
 // S3Config controls the optional S3-compatible endpoint. Values in the YAML
-// file are loaded first; WAREHOUSE_S3_* environment variables override them.
+// file are loaded first; WAREHOUSE_S3_* environment variables override the
+// operational settings while the credential master key is file-only.
 type S3Config struct {
 	Enabled             bool          `yaml:"enabled"`
 	Address             string        `yaml:"address"`
@@ -97,7 +98,7 @@ type S3Config struct {
 	WriteTimeout        time.Duration `yaml:"write_timeout"`
 	IdleTimeout         time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout     time.Duration `yaml:"shutdown_timeout"`
-	CredentialMasterKey string        `yaml:"-"`
+	CredentialMasterKey string        `yaml:"credential_master_key"`
 }
 
 // WebDAVConfig WebDAV 配置
@@ -133,7 +134,7 @@ type IdentityConfig struct {
 // user-approved, scoped Warehouse asset credentials.
 type IntegrationsConfig struct {
 	PublicURL         string                    `yaml:"public_url"`
-	ExchangeMasterKey string                    `yaml:"-"`
+	ExchangeMasterKey string                    `yaml:"exchange_master_key"`
 	Clients           []IntegrationClientConfig `yaml:"clients"`
 }
 

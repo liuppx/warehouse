@@ -65,6 +65,16 @@ func TestValidateIntegrationsRejectsUnsafeOrIncompleteConfig(t *testing.T) {
 	}
 }
 
+func TestValidateS3RequiresValidConfigMasterKey(t *testing.T) {
+	loader := NewLoader()
+	cfg := DefaultConfig()
+	cfg.S3.Enabled = true
+	cfg.S3.CredentialMasterKey = "not-a-base64-encoded-32-byte-key"
+	if err := loader.validateS3(cfg); err == nil || !strings.Contains(err.Error(), "s3.credential_master_key") {
+		t.Fatalf("expected invalid S3 key to be rejected with its config field name, got %v", err)
+	}
+}
+
 func TestValidateSharedLoginStateURL(t *testing.T) {
 	for _, url := range []string{"redis://127.0.0.1:6379/0", "rediss://redis.example/0"} {
 		t.Run(url, func(t *testing.T) {
@@ -127,6 +137,34 @@ func TestLoadSharedLoginStateFromYAML(t *testing.T) {
 	}
 	if cfg.Redis.URL != "rediss://warehouse:secret@redis.example:6380/2" {
 		t.Fatal("Redis URL was not loaded from YAML")
+	}
+}
+
+func TestLoadMasterKeysFromYAMLWithoutEnvironmentOverrides(t *testing.T) {
+	s3Key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("s", 32)))
+	exchangeKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.yaml")
+	dataDir := filepath.Join(root, "webdav")
+	configData := []byte("webdav:\n  directory: \"" + dataDir + "\"\nweb3:\n  jwt_secret: \"test-only-jwt-secret-with-at-least-32-chars\"\ns3:\n  credential_master_key: \"" + s3Key + "\"\nintegrations:\n  exchange_master_key: \"" + exchangeKey + "\"\n")
+	if err := os.WriteFile(configPath, configData, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// These names were previously supported as overrides. They must not replace
+	// the service-owned values in config.yaml.
+	t.Setenv("WAREHOUSE_S3_CREDENTIAL_MASTER_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))))
+	t.Setenv("WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("y", 32))))
+
+	cfg, err := NewLoader().Load(configPath, nil)
+	if err != nil {
+		t.Fatalf("failed to load master keys from YAML: %v", err)
+	}
+	if cfg.S3.CredentialMasterKey != s3Key {
+		t.Fatal("S3 credential master key was not loaded from config.yaml")
+	}
+	if cfg.Integrations.ExchangeMasterKey != exchangeKey {
+		t.Fatal("integration exchange master key was not loaded from config.yaml")
 	}
 }
 

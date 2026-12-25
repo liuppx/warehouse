@@ -156,12 +156,6 @@ func (l *Loader) overrideFromEnv(config *Config) {
 	if v := os.Getenv("WAREHOUSE_S3_REGION"); v != "" {
 		config.S3.Region = v
 	}
-	if v := os.Getenv("WAREHOUSE_S3_CREDENTIAL_MASTER_KEY"); v != "" {
-		config.S3.CredentialMasterKey = v
-	}
-	if v := os.Getenv("WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY"); v != "" {
-		config.Integrations.ExchangeMasterKey = v
-	}
 	if v := os.Getenv("WEBDAV_PREFIX"); v != "" {
 		config.WebDAV.Prefix = v
 	}
@@ -290,7 +284,7 @@ func (l *Loader) validateIntegrations(config *Config) error {
 	}
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(integrations.ExchangeMasterKey))
 	if err != nil || len(key) != 32 {
-		return errors.New("WAREHOUSE_INTEGRATION_EXCHANGE_MASTER_KEY must be base64-encoded 32-byte AES key")
+		return errors.New("integrations.exchange_master_key must be a base64-encoded 32-byte AES key in config.yaml")
 	}
 	seenClients := make(map[string]struct{}, len(integrations.Clients))
 	for index := range integrations.Clients {
@@ -412,8 +406,15 @@ func (l *Loader) validateS3(config *Config) error {
 			return fmt.Errorf("s3 key file not found: %w", err)
 		}
 	}
-	if s3.Enabled && strings.TrimSpace(s3.CredentialMasterKey) == "" {
-		return errors.New("credential master key is required when s3 is enabled")
+	if s3.Enabled {
+		encodedKey := strings.TrimSpace(s3.CredentialMasterKey)
+		if encodedKey == "" {
+			return errors.New("s3.credential_master_key is required in config.yaml when S3 is enabled")
+		}
+		key, err := base64.StdEncoding.DecodeString(encodedKey)
+		if err != nil || len(key) != 32 {
+			return errors.New("s3.credential_master_key must be a base64-encoded 32-byte AES key in config.yaml")
+		}
 	}
 	return nil
 }
