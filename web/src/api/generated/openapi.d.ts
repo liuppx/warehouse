@@ -4283,11 +4283,20 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: components["requestBodies"]["HashRequest"];
+        requestBody: {
+            content: {
+                "application/json": {
+                    hash: string;
+                    /** @description 可选的新名称，限制在原父目录内。省略时恢复到原名称。 */
+                    newName?: string;
+                };
+            };
+        };
         responses: {
             200: components["responses"]["MessageResponse"];
             400: components["responses"]["PlainTextError"];
             403: components["responses"]["PlainTextError"];
+            409: components["responses"]["PlainTextError"];
         };
     };
     permanentlyDeleteRecycleItem: {
