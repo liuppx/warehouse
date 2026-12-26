@@ -26,6 +26,8 @@ type RecycleService struct {
 	logger      *zap.Logger
 }
 
+var ErrRecycleTargetExists = errors.New("recycle target already exists")
+
 // NewRecycleService 创建回收站服务
 func NewRecycleService(
 	recycleRepo repository.RecycleRepository,
@@ -245,7 +247,7 @@ func (s *RecycleService) List(ctx context.Context, u *user.User, opts ListOption
 }
 
 // Recover 恢复文件
-func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash string) error {
+func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash, newName string) error {
 	// 获取回收站项目
 	item, err := s.recycleRepo.GetByHash(ctx, hash)
 	if err != nil {
@@ -256,19 +258,29 @@ func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash string)
 	if item.UserID != u.ID {
 		return fmt.Errorf("permission denied: not your file")
 	}
-	if err := enforceAppScope(ctx, s.config, item.Path, "update", "create"); err != nil {
-		return err
-	}
-
-	// 检查原路径是否已存在文件
 	relPath := strings.TrimPrefix(item.Path, "/")
 	relPath = filepath.Clean(filepath.FromSlash(relPath))
 	if relPath == "." || strings.HasPrefix(relPath, "..") {
 		return fmt.Errorf("invalid original path: %s", item.Path)
 	}
+	if newName != "" {
+		newName = strings.TrimSpace(newName)
+		if newName == "" || newName == "." || newName == ".." || strings.ContainsAny(newName, "/\\\x00") {
+			return fmt.Errorf("invalid recovery name")
+		}
+		relPath = filepath.Join(filepath.Dir(relPath), newName)
+	}
+	targetPath := "/" + filepath.ToSlash(relPath)
+	if err := enforceAppScope(ctx, s.config, targetPath, "update", "create"); err != nil {
+		return err
+	}
+
+	// Check the selected target immediately before moving the recovered item.
 	fullPath := filepath.Join(s.getUserRootDir(u), relPath)
-	if _, err := os.Stat(fullPath); err == nil {
-		return fmt.Errorf("file already exists at original path: %s", item.Path)
+	if _, err := os.Lstat(fullPath); err == nil {
+		return ErrRecycleTargetExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to inspect recovery target: %w", err)
 	}
 
 	// 确保目标目录存在
@@ -282,7 +294,10 @@ func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash string)
 	if err != nil {
 		return fmt.Errorf("failed to locate recycle file: %w", err)
 	}
-	if err := os.Rename(recyclePath, fullPath); err != nil {
+	if err := renameRecycleItemNoReplace(recyclePath, fullPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrRecycleTargetExists
+		}
 		return fmt.Errorf("failed to restore file: %w", err)
 	}
 

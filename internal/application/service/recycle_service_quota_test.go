@@ -98,6 +98,100 @@ func TestRecycleListDirectoryAndRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestRecycleRecoverDirectoryWithNewNamePreservesContents(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	u := user.NewUser("alice", "alice")
+	u.Directory = "alice"
+	u.Permissions = user.FullPermissions()
+	item := recycle.NewRecycleItem(u.ID, u.Username, "personal", "secure", "/personal/secure", true, 0)
+	recycleRepo := &memoryRecycleRepo{items: map[string]*recycle.RecycleItem{item.Hash: item}}
+	recyclePath := filepath.Join(rootDir, ".recycle", item.Hash+"_"+item.Name)
+	if err := os.MkdirAll(recyclePath, 0o755); err != nil {
+		t.Fatalf("mkdir recycle directory: %v", err)
+	}
+	marker := filepath.Join(recyclePath, ".warehouse-crypto.json")
+	if err := os.WriteFile(marker, []byte(`{"encrypted":true}`), 0o600); err != nil {
+		t.Fatalf("write encryption marker: %v", err)
+	}
+	targetDir := filepath.Join(rootDir, "alice", "personal", "secure")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir conflicting target: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write conflicting target content: %v", err)
+	}
+
+	svc := NewRecycleService(recycleRepo, nil, &config.Config{WebDAV: config.WebDAVConfig{Directory: rootDir}}, zap.NewNop())
+	if err := svc.Recover(context.Background(), u, item.Hash, ""); err != ErrRecycleTargetExists {
+		t.Fatalf("recover conflict error = %v, want %v", err, ErrRecycleTargetExists)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "keep.txt")); err != nil {
+		t.Fatalf("existing target was changed: %v", err)
+	}
+
+	if err := svc.Recover(context.Background(), u, item.Hash, "secure-restored"); err != nil {
+		t.Fatalf("recover with new name: %v", err)
+	}
+	restoredMarker := filepath.Join(rootDir, "alice", "personal", "secure-restored", ".warehouse-crypto.json")
+	if data, err := os.ReadFile(restoredMarker); err != nil || string(data) != `{"encrypted":true}` {
+		t.Fatalf("restored encryption marker = %q, err = %v", data, err)
+	}
+	if _, err := recycleRepo.GetByHash(context.Background(), item.Hash); err == nil {
+		t.Fatal("expected recovered item to be removed from recycle metadata")
+	}
+}
+
+func TestRecycleRecoverFileWithNewName(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	u := user.NewUser("alice", "alice")
+	u.Directory = "alice"
+	item := recycle.NewRecycleItem(u.ID, u.Username, "personal", "report.txt", "/personal/report.txt", false, 8)
+	recycleRepo := &memoryRecycleRepo{items: map[string]*recycle.RecycleItem{item.Hash: item}}
+	recyclePath := filepath.Join(rootDir, ".recycle", item.Hash+"_"+item.Name)
+	if err := os.MkdirAll(filepath.Dir(recyclePath), 0o755); err != nil {
+		t.Fatalf("mkdir recycle directory: %v", err)
+	}
+	if err := os.WriteFile(recyclePath, []byte("recovered"), 0o600); err != nil {
+		t.Fatalf("write recycle file: %v", err)
+	}
+	originalPath := filepath.Join(rootDir, "alice", "personal", "report.txt")
+	if err := os.MkdirAll(filepath.Dir(originalPath), 0o755); err != nil {
+		t.Fatalf("mkdir original parent: %v", err)
+	}
+	if err := os.WriteFile(originalPath, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write conflicting original file: %v", err)
+	}
+
+	svc := NewRecycleService(recycleRepo, nil, &config.Config{WebDAV: config.WebDAVConfig{Directory: rootDir}}, zap.NewNop())
+	if err := svc.Recover(context.Background(), u, item.Hash, "report-restored.txt"); err != nil {
+		t.Fatalf("recover file with new name: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(originalPath), "report-restored.txt")); err != nil || string(data) != "recovered" {
+		t.Fatalf("restored file = %q, err = %v", data, err)
+	}
+	if data, err := os.ReadFile(originalPath); err != nil || string(data) != "keep" {
+		t.Fatalf("existing file = %q, err = %v", data, err)
+	}
+}
+
+func TestRecycleRecoverRejectsPathInNewName(t *testing.T) {
+	t.Parallel()
+
+	rootDir := t.TempDir()
+	u := user.NewUser("alice", "alice")
+	u.Directory = "alice"
+	item := recycle.NewRecycleItem(u.ID, u.Username, "personal", "old.txt", "/personal/old.txt", false, 0)
+	recycleRepo := &memoryRecycleRepo{items: map[string]*recycle.RecycleItem{item.Hash: item}}
+	svc := NewRecycleService(recycleRepo, nil, &config.Config{WebDAV: config.WebDAVConfig{Directory: rootDir}}, zap.NewNop())
+	if err := svc.Recover(context.Background(), u, item.Hash, "../outside.txt"); err == nil {
+		t.Fatal("expected path separators in new name to be rejected")
+	}
+}
+
 type memoryRecycleRepo struct {
 	items map[string]*recycle.RecycleItem
 }

@@ -294,11 +294,11 @@ export const recycleApi = {
     return request<{ items: RecycleDirectoryEntry[] }>(`/api/v1/public/webdav/recycle/directory?${query.toString()}`)
   },
 
-  // 恢复文件到原始目录
-  recover(hash: string) {
+  // 恢复文件到原始目录，可选指定同一目录下的新名称
+  recover(hash: string, newName?: string) {
     return request('/api/v1/public/webdav/recycle/recover', {
       method: 'POST',
-      body: { hash }
+      body: { hash, ...(newName ? { newName } : {}) }
     })
   },
 

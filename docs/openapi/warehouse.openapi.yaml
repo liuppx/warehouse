@@ -1330,11 +1330,24 @@ paths:
       tags: [Recycle]
       operationId: recoverRecycleItem
       summary: 恢复回收站项目
-      requestBody: {$ref: "#/components/requestBodies/HashRequest"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hash]
+              properties:
+                hash: {type: string, minLength: 1}
+                newName:
+                  type: string
+                  minLength: 1
+                  description: 可选的新名称，限制在原父目录内。省略时恢复到原名称。
       responses:
         "200": {$ref: "#/components/responses/MessageResponse"}
         "400": {$ref: "#/components/responses/PlainTextError"}
         "403": {$ref: "#/components/responses/PlainTextError"}
+        "409": {$ref: "#/components/responses/PlainTextError"}
   /api/v1/public/webdav/recycle/permanent:
     delete:
       tags: [Recycle]

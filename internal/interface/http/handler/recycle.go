@@ -116,7 +116,8 @@ func (h *RecycleHandler) HandleRecover(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Hash string `json:"hash"`
+		Hash    string `json:"hash"`
+		NewName string `json:"newName"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.logger.Warn("invalid request body", zap.Error(err))
@@ -129,7 +130,11 @@ func (h *RecycleHandler) HandleRecover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.recycleService.Recover(r.Context(), u, req.Hash); err != nil {
+	if err := h.recycleService.Recover(r.Context(), u, req.Hash, req.NewName); err != nil {
+		if errors.Is(err, service.ErrRecycleTargetExists) {
+			http.Error(w, "recycle target already exists", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, auth.ErrAppScopeDenied) || errors.Is(err, auth.ErrAppScopeRequired) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return

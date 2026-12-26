@@ -4951,13 +4951,49 @@ function syncViewportMode() {
 
 // 恢复文件
 async function recoverFile(item: RecycleItem) {
-  if (!(await confirmAction(`确定恢复 ${item.name} 吗？`, '恢复文件'))) return
+  if (!(await confirmAction(`确定恢复 ${item.name} 吗？`, '恢复项目'))) return
   try {
     await recycleApi.recover(item.hash)
-    fetchRecycle()
   } catch (error) {
-    showError(`恢复失败: ${String(error)}`)
+    if (!String(error).includes('recycle target already exists')) {
+      showError(`恢复失败: ${String(error)}`)
+      return
+    }
+
+    while (true) {
+      let newName = ''
+      try {
+        const result = await ElMessageBox.prompt(
+          `原路径已存在同名项目。请输入在原目录中使用的新名称。`,
+          '恢复时重命名',
+          {
+            confirmButtonText: '重命名并恢复',
+            cancelButtonText: '取消恢复',
+            inputValue: item.name,
+            inputPattern: /^(?=.*\S)(?!\.{1,2}$)[^/\\\u0000]+$/,
+            inputErrorMessage: '名称不能为空，且不能包含路径分隔符'
+          }
+        )
+        newName = String(result.value || '').trim()
+      } catch {
+        return
+      }
+
+      try {
+        await recycleApi.recover(item.hash, newName)
+        break
+      } catch (retryError) {
+        if (String(retryError).includes('recycle target already exists')) {
+          showError('该名称也已存在，请输入其他名称')
+          continue
+        }
+        showError(`恢复失败: ${String(retryError)}`)
+        return
+      }
+    }
   }
+  showSuccess('恢复成功')
+  await fetchRecycle()
 }
 
 // 永久删除文件
