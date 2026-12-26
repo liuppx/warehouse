@@ -8,12 +8,8 @@
 #   openssl rand -base64 32
 # Generate a Web3 JWT secret or a cluster forwarding secret:
 #   openssl rand -hex 32
-# Generate the Knowledge OAuth client secret and its Warehouse registration hash:
-#   export KNOWLEDGE_OAUTH_CLIENT_SECRET="$(openssl rand -base64 32)"
-#   printf '%s' "$KNOWLEDGE_OAUTH_CLIENT_SECRET" | openssl dgst -sha256 -binary | base64
-# Keep the client secret only in Knowledge's knowledge.toml. Put the digest in
-# integrations.clients[].secret_hash. Never commit generated values or replace
-# an existing production key unless a documented key rotation is in progress.
+# Generate each key independently. Keep existing production keys stable.
+# Community applications register their exact callbacks in the Node app center.
 
 # Server Configuration
 server:
@@ -129,25 +125,12 @@ identity:
   session_ttl: 5m
   identity_trust_dir: "/data/node"
 
-# Server-to-server integrations. Leave clients empty until an application is
-# registered. Secret hashes are base64(SHA-256(client secret)). Keep the AES
-# key in this Warehouse config file and protect the deployed file with mode
-# 0600. It must remain stable while integration exchange records are retained.
+# User-approved asset access for community applications. Uses identity.node_url
+# above to check the published app and its callback. No per-app secrets or list.
+# Leave the key empty to disable issuing new grants. Keep it stable on all nodes.
 integrations:
-  public_url: "https://warehouse.example"
-  exchange_master_key: "" # required with clients; generate with: openssl rand -base64 32
-  clients: []
-  # Example registration:
-  # clients:
-  #   - id: "knowledge"
-  #     name: "Knowledge"
-  #     secret_hash: "<base64 SHA-256 digest from the command above>"
-  #     redirect_uris:
-  #       - "https://knowledge.example/warehouse/authorize/callback"
-  #       - "http://localhost:8002/warehouse/authorize/callback"
-  #     allowed_scopes:
-  #       - "asset:read"
-  #       - "asset:write"
+  public_url: "https://warehouse.example" # browser origin hosting /authorize
+  exchange_master_key: "" # generate with: openssl rand -base64 32
 
 # Email / Notification Delivery Configuration
 email:

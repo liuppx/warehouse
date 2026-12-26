@@ -130,20 +130,10 @@ type IdentityConfig struct {
 	IdentityTrustDir string        `yaml:"identity_trust_dir"`
 }
 
-// IntegrationsConfig registers server-to-server OAuth clients that request
-// user-approved, scoped Warehouse asset credentials.
+// IntegrationsConfig contains only Warehouse settings. Node owns the app registry.
 type IntegrationsConfig struct {
-	PublicURL         string                    `yaml:"public_url"`
-	ExchangeMasterKey string                    `yaml:"exchange_master_key"`
-	Clients           []IntegrationClientConfig `yaml:"clients"`
-}
-
-type IntegrationClientConfig struct {
-	ID            string   `yaml:"id"`
-	Name          string   `yaml:"name"`
-	SecretHash    string   `yaml:"secret_hash"`
-	RedirectURIs  []string `yaml:"redirect_uris"`
-	AllowedScopes []string `yaml:"allowed_scopes"`
+	PublicURL         string `yaml:"public_url"`
+	ExchangeMasterKey string `yaml:"exchange_master_key"`
 }
 
 // EmailConfig 邮箱验证码登录配置
@@ -282,7 +272,6 @@ func DefaultConfig() *Config {
 			SessionTTL:       5 * time.Minute,
 			IdentityTrustDir: "/data/node",
 		},
-		Integrations: IntegrationsConfig{Clients: []IntegrationClientConfig{}},
 		Email: EmailConfig{
 			Enabled:                false,
 			NodeEmailEnabled:       false,

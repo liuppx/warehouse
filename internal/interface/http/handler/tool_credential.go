@@ -121,7 +121,10 @@ func (h *ToolCredentialHandler) HandleRotate(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Failed to generate secret", 500)
 		return
 	}
-	if err := h.repo.RotateByID(r.Context(), u.ID, item.ID, hash, expiresAt); err != nil {
+	if err := h.repo.RotateByID(r.Context(), u.ID, item.ID, hash, expiresAt); errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "Tool credential not found", http.StatusNotFound)
+		return
+	} else if err != nil {
 		h.logger.Error("rotate tool credential", zap.Error(err))
 		http.Error(w, "Failed to rotate tool credential", 500)
 		return

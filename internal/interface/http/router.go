@@ -145,7 +145,7 @@ func (r *Router) setupIntegrationRoutes(mux *http.ServeMux, cluster bool) {
 		}
 		return r.createAuthenticatedHandler(endpoint)
 	}
-	const collection = "/api/v1/public/integrations/authorizations"
+	const collection = "/api/v2/public/integrations/authorizations"
 	mux.Handle(collection, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method {
 		case http.MethodGet:
@@ -156,7 +156,7 @@ func (r *Router) setupIntegrationRoutes(mux *http.ServeMux, cluster bool) {
 			r.integrationHandler.HandleMethodNotAllowed(w, req)
 		}
 	}))
-	mux.Handle("/api/v1/public/integrations/requests/", userHandler(r.integrationHandler.HandleRequest, false))
+	mux.Handle("/api/v2/public/integrations/requests/", userHandler(r.integrationHandler.HandleRequest, false))
 	mux.Handle(collection+"/", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case strings.HasSuffix(req.URL.Path, ":approve"):
@@ -169,8 +169,8 @@ func (r *Router) setupIntegrationRoutes(mux *http.ServeMux, cluster bool) {
 			userHandler(r.integrationHandler.HandleDetail, false).ServeHTTP(w, req)
 		}
 	}))
-	mux.Handle("/api/v1/public/integrations/clients/authorizations/", http.HandlerFunc(r.integrationHandler.HandleRevokeClient))
-	mux.Handle("/api/v1/public/integrations/codes:exchange", http.HandlerFunc(r.integrationHandler.HandleExchange))
+	mux.Handle("/api/v2/public/integrations/clients/authorizations/", http.HandlerFunc(r.integrationHandler.HandleRevokeClient))
+	mux.Handle("/api/v2/public/integrations/codes:exchange", http.HandlerFunc(r.integrationHandler.HandleExchange))
 }
 
 // Setup 设置路由

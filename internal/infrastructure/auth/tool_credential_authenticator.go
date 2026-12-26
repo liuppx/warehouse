@@ -65,8 +65,10 @@ func (a *ToolCredentialAuthenticator) EnrichContext(ctx context.Context, credent
 		return ctx
 	}
 	item, err := a.repo.FindByID(ctx, "wt_"+parts[0])
-	if err != nil {
-		return ctx
+	if err != nil || !item.IsUsable(time.Now()) {
+		// Authentication already selected this credential. Preserve an empty
+		// grant if revocation or a database failure occurs before dispatch.
+		return middleware.WithToolCredentialContext(ctx, &middleware.ToolCredentialContext{})
 	}
 	return middleware.WithToolCredentialContext(ctx, &middleware.ToolCredentialContext{CredentialID: item.ID, Scopes: item.Scopes, PathPrefixes: item.PathPrefixes})
 }

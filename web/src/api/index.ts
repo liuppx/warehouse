@@ -230,39 +230,37 @@ export const assetsApi = {
   }
 }
 
-export interface IntegrationAuthorizationRequest {
-  id: string
-  clientId: string
-  clientName: string
-  scopes: string[]
-  expiresAt: string
-  maxExpiresAt: string
-  status: string
-}
-
-export interface IntegrationAuthorizationResult {
-  id: string
-  status: string
-  redirectUrl: string
-}
+export type IntegrationAuthorizationRequest = OpenAPISchema<'IntegrationAuthorizationRequestSummary'>
+export type IntegrationAuthorizationResult = OpenAPISchema<'IntegrationAuthorizationDecisionResponse'>
+export type IntegrationAuthorization = OpenAPISchema<'IntegrationAuthorization'>
 
 export const integrationAuthorizationApi = {
+  list(pageToken?: string) {
+    const params = new URLSearchParams({ pageSize: '20' })
+    if (pageToken) params.set('pageToken', pageToken)
+    return request<OpenAPISchema<'IntegrationAuthorizationList'>>('/api/v2/public/integrations/authorizations?' + params)
+  },
+  revoke(id: string) {
+    return request<OpenAPISchema<'IntegrationAuthorizationRevoked'>>(
+      '/api/v2/public/integrations/authorizations/' + encodeURIComponent(id) + ':revoke', { method: 'POST' }
+    )
+  },
   getRequest(requestId: string) {
-    return request<IntegrationAuthorizationRequest>(`/api/v1/public/integrations/requests/${encodeURIComponent(requestId)}`)
+    return request<IntegrationAuthorizationRequest>(`/api/v2/public/integrations/requests/${encodeURIComponent(requestId)}`)
   },
   listDirectories(prefix: string) {
-    const query = new URLSearchParams({ prefix, delimiter: '/' })
+    const query = new URLSearchParams({ prefix: prefix.replace(/\/$/, '') + '/', delimiter: '/' })
     return request<{ prefix: string; objects: Array<{ path: string; isPrefix: boolean }>; prefixes: string[] }>(`/api/v1/public/assets/objects?${query.toString()}`)
   },
   approve(id: string, payload: { scopes: string[]; pathPrefixes: string[]; expiresAt: string }, idempotencyKey: string) {
-    return request<IntegrationAuthorizationResult>(`/api/v1/public/integrations/authorizations/${encodeURIComponent(id)}:approve`, {
+    return request<IntegrationAuthorizationResult>(`/api/v2/public/integrations/authorizations/${encodeURIComponent(id)}:approve`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
       body: payload
     })
   },
   deny(id: string, idempotencyKey: string) {
-    return request<IntegrationAuthorizationResult>(`/api/v1/public/integrations/authorizations/${encodeURIComponent(id)}:deny`, {
+    return request<IntegrationAuthorizationResult>(`/api/v2/public/integrations/authorizations/${encodeURIComponent(id)}:deny`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey }
     })

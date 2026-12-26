@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -47,6 +46,7 @@ type integrationAuthorization struct {
 	ID                         string
 	RequestID                  string
 	ClientID                   string
+	ClientName                 string
 	OwnerUserID                sql.NullString
 	RedirectURI                string
 	State                      string
@@ -73,16 +73,31 @@ type integrationAuthorization struct {
 	CredentialID               sql.NullString
 }
 
-const integrationAuthorizationColumns = `id, request_id, client_id, owner_user_id, redirect_uri, state,
-	code_challenge, requested_scopes, approved_scopes, path_prefixes, status,
-	request_expires_at, requested_access_expires_at, access_expires_at, created_at,
+const integrationIdentityColumns = `id, request_id, client_id, client_name, owner_user_id, redirect_uri, state,
+	code_challenge, requested_scopes, approved_scopes, path_prefixes, `
+const integrationLifetimeColumns = `, request_expires_at, requested_access_expires_at, access_expires_at, created_at,
 	code_hash, code_expires_at, code_consumed_at, create_request_hash,
 	approval_idempotency_hash, approval_request_hash, approval_response_ciphertext,
 	exchange_idempotency_hash, exchange_request_hash, exchange_response_ciphertext, exchange_response_expires_at, credential_id`
 
+const integrationAuthorizationColumns = integrationIdentityColumns + "status" + integrationLifetimeColumns
+
+// Reads and pagination filters must agree even without a background expiry job.
+// Mutations still use the stored status and check their own deadlines.
+const integrationDisplayStatus = `CASE
+    WHEN status='pending' AND request_expires_at <= (NOW() AT TIME ZONE 'UTC') THEN 'expired'
+    WHEN status='approved' AND code_expires_at <= (NOW() AT TIME ZONE 'UTC') THEN 'expired'
+    WHEN status IN ('approved','active') AND access_expires_at <= (NOW() AT TIME ZONE 'UTC') THEN 'expired'
+    ELSE status END`
+const integrationViewColumns = integrationIdentityColumns + integrationDisplayStatus + integrationLifetimeColumns
+
 func NewIntegrationHandler(cfg *config.Config, db *sql.DB, objects *service.ObjectService, logger *zap.Logger) (*IntegrationHandler, error) {
-	if cfg == nil || db == nil || len(cfg.Integrations.Clients) == 0 {
+	if cfg == nil || db == nil {
 		return nil, nil
+	}
+	// Viewing and revoking grants do not depend on Node or the exchange key.
+	if cfg.Integrations.ExchangeMasterKey == "" {
+		return &IntegrationHandler{config: cfg, db: db, objects: objects, tokenHasher: crypto.NewTokenHasher(), logger: logger}, nil
 	}
 	secretBox, err := crypto.NewSecretBoxBase64(cfg.Integrations.ExchangeMasterKey)
 	if err != nil {
@@ -96,18 +111,12 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		h.writeError(w, r, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
 		return
 	}
-	client, ok := h.authenticateClient(w, r)
-	if !ok {
-		return
-	}
-	if !h.allowRate(w, r, client.ID, "authorization.create", 30) {
-		return
-	}
 	key, ok := h.idempotencyKey(w, r)
 	if !ok {
 		return
 	}
 	var request struct {
+		AppID               string   `json:"appId"`
 		RedirectURI         string   `json:"redirectUri"`
 		State               string   `json:"state"`
 		CodeChallenge       string   `json:"codeChallenge"`
@@ -118,8 +127,11 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 	if !h.decodeJSON(w, r, &request) {
 		return
 	}
-	request.RedirectURI = strings.TrimSpace(request.RedirectURI)
-	if !contains(client.RedirectURIs, request.RedirectURI) || len(request.State) < 22 || len(request.State) > 256 || strings.TrimSpace(request.State) != request.State {
+	if !h.allowRate(w, r, "public", "authorization.create", 60) {
+		return
+	}
+
+	if len(request.State) < 22 || len(request.State) > 256 || strings.TrimSpace(request.State) != request.State {
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "redirectUri or state is invalid")
 		return
 	}
@@ -129,8 +141,8 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	scopes, valid := normalizeIntegrationScopes(request.Scopes)
-	if !valid || !isSubset(scopes, client.AllowedScopes) {
-		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "scopes are invalid or not allowed for this client")
+	if !valid {
+		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "scopes must contain asset:read or asset:write")
 		return
 	}
 	if request.ExpiresIn == 0 {
@@ -138,6 +150,10 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 	}
 	if request.ExpiresIn != 86400 && request.ExpiresIn != 604800 && request.ExpiresIn != 2592000 {
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "expiresIn must be 86400, 604800, or 2592000 seconds")
+		return
+	}
+	client, ok := h.registeredApp(w, r, request.AppID, request.RedirectURI)
+	if !ok {
 		return
 	}
 	canonicalRequest, _ := json.Marshal(struct {
@@ -165,10 +181,10 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 	}
 	result, err := tx.ExecContext(r.Context(), `INSERT INTO warehouse_integration_authorizations
 		(id, request_id, client_id, redirect_uri, state, code_challenge, requested_scopes,
-		 requested_access_expires_at, request_expires_at, create_idempotency_hash, create_request_hash, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+		 requested_access_expires_at, request_expires_at, create_idempotency_hash, create_request_hash, created_at, updated_at, client_name)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13)
 		ON CONFLICT (client_id, create_idempotency_hash) DO NOTHING`, authorizationID, requestID, client.ID, request.RedirectURI,
-		request.State, request.CodeChallenge, pq.Array(scopes), accessExpiresAt, expiresAt, keyHash, requestHash, now)
+		request.State, request.CodeChallenge, pq.Array(scopes), accessExpiresAt, expiresAt, keyHash, requestHash, now, client.Name)
 	if err != nil {
 		_ = tx.Rollback()
 		h.internalError(w, r, "create integration authorization", err)
@@ -188,7 +204,7 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 			h.writeError(w, r, http.StatusConflict, "CONFLICT", "idempotency key was already used with a different request")
 			return
 		}
-		authorizationID, requestID, expiresAt = item.ID, item.RequestID, item.RequestExpiresAt
+		authorizationID, requestID, expiresAt, accessExpiresAt = item.ID, item.RequestID, item.RequestExpiresAt, item.RequestedAccessExpiresAt
 	} else if err := h.insertAudit(r.Context(), tx, authorizationID, client.ID, "request.create", "", scopes, nil, "success", middleware.RequestID(r.Context())); err != nil {
 		_ = tx.Rollback()
 		h.internalError(w, r, "audit integration authorization", err)
@@ -200,7 +216,7 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 	}
 	authorizationURL := h.config.Integrations.PublicURL + "/authorize?requestid=" + url.QueryEscape(requestID)
 	h.writeJSON(w, r, http.StatusCreated, map[string]any{"id": authorizationID, "requestId": requestID, "authorizationUrl": authorizationURL,
-		"expiresAt": expiresAt.UTC().Format(timeLayout), "maxExpiresAt": accessExpiresAt.UTC().Format(timeLayout)})
+		"expiresAt": expiresAt.UTC().Format(time.RFC3339), "maxExpiresAt": accessExpiresAt.UTC().Format(time.RFC3339)})
 }
 
 func (h *IntegrationHandler) HandleMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
@@ -212,20 +228,19 @@ func (h *IntegrationHandler) HandleRequest(w http.ResponseWriter, r *http.Reques
 		h.writeError(w, r, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
 		return
 	}
-	if _, ok := middleware.GetUserFromContext(r.Context()); !ok {
-		h.writeError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Warehouse login is required")
+	currentUser, ok := h.currentUser(w, r)
+	if !ok {
 		return
 	}
-	currentUser, _ := middleware.GetUserFromContext(r.Context())
 	if !h.allowRate(w, r, currentUser.ID, "authorization.request.read", 60) {
 		return
 	}
-	requestID := strings.TrimPrefix(r.URL.Path, "/api/v1/public/integrations/requests/")
+	requestID := strings.TrimPrefix(r.URL.Path, "/api/v2/public/integrations/requests/")
 	if requestID == "" || strings.Contains(requestID, "/") {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization request was not found")
 		return
 	}
-	item, err := scanIntegrationAuthorization(h.db.QueryRowContext(r.Context(), `SELECT `+integrationAuthorizationColumns+`
+	item, err := scanIntegrationAuthorization(h.db.QueryRowContext(r.Context(), `SELECT `+integrationViewColumns+`
 		FROM warehouse_integration_authorizations WHERE request_id=$1`, requestID))
 	if errors.Is(err, sql.ErrNoRows) {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization request was not found")
@@ -235,21 +250,18 @@ func (h *IntegrationHandler) HandleRequest(w http.ResponseWriter, r *http.Reques
 		h.internalError(w, r, "read integration authorization request", err)
 		return
 	}
-	client, found := h.clientByID(item.ClientID)
-	if !found {
-		h.writeError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "integration client is not configured")
+	if item.OwnerUserID.Valid && item.OwnerUserID.String != currentUser.ID {
+		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization request was not found")
 		return
 	}
-	status := item.Status
-	if item.Status == "pending" && !time.Now().Before(item.RequestExpiresAt) {
-		status = "expired"
+	client, ok := h.requestClient(w, r, item)
+	if !ok {
+		return
 	}
-	if item.Status == "active" && item.AccessExpiresAt.Valid && !time.Now().Before(item.AccessExpiresAt.Time) {
-		status = "expired"
-	}
-	h.writeJSON(w, r, http.StatusOK, map[string]any{"id": item.ID, "clientId": item.ClientID, "clientName": client.Name,
-		"scopes": []string(item.RequestedScopes), "expiresAt": item.RequestExpiresAt.UTC().Format(timeLayout),
-		"maxExpiresAt": item.RequestedAccessExpiresAt.UTC().Format(timeLayout), "status": status})
+	callback, _ := url.Parse(item.RedirectURI)
+	h.writeJSON(w, r, http.StatusOK, map[string]any{"id": item.ID, "clientId": item.ClientID, "clientName": client.Name, "callbackOrigin": callback.Scheme + "://" + callback.Host,
+		"scopes": []string(item.RequestedScopes), "expiresAt": item.RequestExpiresAt.UTC().Format(time.RFC3339),
+		"maxExpiresAt": item.RequestedAccessExpiresAt.UTC().Format(time.RFC3339), "status": item.Status})
 }
 
 func (h *IntegrationHandler) HandleList(w http.ResponseWriter, r *http.Request) {
@@ -285,14 +297,14 @@ func (h *IntegrationHandler) HandleList(w http.ResponseWriter, r *http.Request) 
 	}
 	clientID := strings.TrimSpace(r.URL.Query().Get("clientId"))
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	query := `SELECT ` + integrationAuthorizationColumns + ` FROM warehouse_integration_authorizations WHERE owner_user_id=$1`
+	query := `SELECT ` + integrationViewColumns + ` FROM warehouse_integration_authorizations WHERE owner_user_id=$1`
 	args := []any{currentUser.ID}
 	if clientID != "" {
 		query += fmt.Sprintf(" AND client_id=$%d", len(args)+1)
 		args = append(args, clientID)
 	}
 	if status != "" {
-		query += fmt.Sprintf(" AND status=$%d", len(args)+1)
+		query += fmt.Sprintf(" AND "+integrationDisplayStatus+"=$%d", len(args)+1)
 		args = append(args, status)
 	}
 	query += fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
@@ -336,12 +348,12 @@ func (h *IntegrationHandler) HandleDetail(w http.ResponseWriter, r *http.Request
 	if !h.allowRate(w, r, currentUser.ID, "authorization.read", 60) {
 		return
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/api/v1/public/integrations/authorizations/")
+	id := strings.TrimPrefix(r.URL.Path, "/api/v2/public/integrations/authorizations/")
 	if id == "" || strings.Contains(id, "/") || strings.Contains(id, ":") {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization was not found")
 		return
 	}
-	item, err := scanIntegrationAuthorization(h.db.QueryRowContext(r.Context(), `SELECT `+integrationAuthorizationColumns+`
+	item, err := scanIntegrationAuthorization(h.db.QueryRowContext(r.Context(), `SELECT `+integrationViewColumns+`
 		FROM warehouse_integration_authorizations WHERE id=$1 AND owner_user_id=$2`, id, currentUser.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization was not found")
@@ -370,7 +382,7 @@ func (h *IntegrationHandler) HandleApprove(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	id := pathIDFromSuffix(r.URL.Path, "/api/v1/public/integrations/authorizations/", ":approve")
+	id := pathIDFromSuffix(r.URL.Path, "/api/v2/public/integrations/authorizations/", ":approve")
 	if id == "" {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization request was not found")
 		return
@@ -397,6 +409,9 @@ func (h *IntegrationHandler) HandleApprove(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil {
 		h.internalError(w, r, "read integration authorization", err)
+		return
+	}
+	if _, ok := h.requestClient(w, r, item); !ok {
 		return
 	}
 	if item.Status == "approved" && item.OwnerUserID.Valid && item.OwnerUserID.String == currentUser.ID {
@@ -428,9 +443,9 @@ func (h *IntegrationHandler) HandleApprove(w http.ResponseWriter, r *http.Reques
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "approved scopes must be a non-empty subset of requested scopes")
 		return
 	}
-	paths, valid := normalizePersonalPrefixes(request.PathPrefixes)
+	paths, valid := normalizeAssetPrefixes(request.PathPrefixes)
 	if !valid || len(paths) == 0 {
-		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "pathPrefixes must contain accessible personal directories")
+		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "pathPrefixes must contain accessible directories under /personal, /apps, or /services")
 		return
 	}
 	if request.ExpiresAt.IsZero() || !request.ExpiresAt.After(time.Now()) || request.ExpiresAt.After(item.RequestedAccessExpiresAt) {
@@ -438,11 +453,6 @@ func (h *IntegrationHandler) HandleApprove(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !h.validateUserPaths(w, r, currentUser, paths, scopes) {
-		return
-	}
-	_, found := h.clientByID(item.ClientID)
-	if !found {
-		h.writeError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "integration client is not configured")
 		return
 	}
 	code, err := randomOpaque("wac_", 32)
@@ -509,7 +519,7 @@ func (h *IntegrationHandler) HandleDeny(w http.ResponseWriter, r *http.Request) 
 	if !h.allowRate(w, r, currentUser.ID, "authorization.deny", 20) {
 		return
 	}
-	id := pathIDFromSuffix(r.URL.Path, "/api/v1/public/integrations/authorizations/", ":deny")
+	id := pathIDFromSuffix(r.URL.Path, "/api/v2/public/integrations/authorizations/", ":deny")
 	if id == "" {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization request was not found")
 		return
@@ -526,6 +536,9 @@ func (h *IntegrationHandler) HandleDeny(w http.ResponseWriter, r *http.Request) 
 	}
 	key, ok := h.idempotencyKey(w, r)
 	if !ok {
+		return
+	}
+	if _, ok := h.requestClient(w, r, item); !ok {
 		return
 	}
 	if item.Status == "denied" && item.OwnerUserID.Valid && item.OwnerUserID.String == currentUser.ID {
@@ -564,8 +577,8 @@ func (h *IntegrationHandler) HandleDeny(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := tx.ExecContext(r.Context(), `UPDATE warehouse_integration_authorizations SET owner_user_id=$1, status='denied',
-		approval_idempotency_hash=$2, approval_response_ciphertext=$3, updated_at=NOW()
-		WHERE id=$4 AND status='pending' AND owner_user_id IS NULL AND request_expires_at>NOW()`, currentUser.ID, integrationSHA256Hex([]byte(key)), ciphertext, item.ID)
+		approval_idempotency_hash=$2, approval_response_ciphertext=$3, updated_at=(NOW() AT TIME ZONE 'UTC')
+		WHERE id=$4 AND status='pending' AND owner_user_id IS NULL AND request_expires_at>(NOW() AT TIME ZONE 'UTC')`, currentUser.ID, integrationSHA256Hex([]byte(key)), ciphertext, item.ID)
 	if err != nil {
 		_ = tx.Rollback()
 		h.internalError(w, r, "deny integration authorization", err)
@@ -599,18 +612,12 @@ func (h *IntegrationHandler) HandleExchange(w http.ResponseWriter, r *http.Reque
 		h.writeError(w, r, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
 		return
 	}
-	client, ok := h.authenticateClient(w, r)
-	if !ok {
-		return
-	}
-	if !h.allowRate(w, r, client.ID, "authorization.exchange", 30) {
-		return
-	}
 	key, ok := h.idempotencyKey(w, r)
 	if !ok {
 		return
 	}
 	var request struct {
+		AppID        string `json:"appId"`
 		Code         string `json:"code"`
 		RedirectURI  string `json:"redirectUri"`
 		CodeVerifier string `json:"codeVerifier"`
@@ -618,8 +625,16 @@ func (h *IntegrationHandler) HandleExchange(w http.ResponseWriter, r *http.Reque
 	if !h.decodeJSON(w, r, &request) {
 		return
 	}
-	if len(request.CodeVerifier) < 43 || len(request.CodeVerifier) > 128 || strings.ContainsAny(request.CodeVerifier, " \t\r\n") || !contains(client.RedirectURIs, request.RedirectURI) {
+	if !h.allowRate(w, r, "public", "authorization.exchange", 60) {
+		return
+	}
+
+	if len(request.Code) < 40 || len(request.CodeVerifier) < 43 || len(request.CodeVerifier) > 128 || strings.ContainsAny(request.CodeVerifier, " \t\r\n") {
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "redirectUri or codeVerifier is invalid")
+		return
+	}
+	client, ok := h.registeredApp(w, r, request.AppID, request.RedirectURI)
+	if !ok {
 		return
 	}
 	requestBytes, _ := json.Marshal(struct {
@@ -647,7 +662,7 @@ func (h *IntegrationHandler) HandleExchange(w http.ResponseWriter, r *http.Reque
 		h.internalError(w, r, "read authorization code", err)
 		return
 	}
-	if item.ClientID != client.ID || item.RedirectURI != request.RedirectURI {
+	if item.ClientID != client.ID || item.RedirectURI != request.RedirectURI || item.ClientName != client.Name {
 		_ = tx.Rollback()
 		h.writeError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authorization code does not belong to this client")
 		return
@@ -693,10 +708,10 @@ func (h *IntegrationHandler) HandleExchange(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	secretHash := h.tokenHasher.Hash(secret)
-	credentialName := client.Name + " " + strings.TrimPrefix(item.ID, "war_")[:8]
+	credentialName := client.ID + " " + strings.TrimPrefix(item.ID, "war_")[:8]
 	_, err = tx.ExecContext(r.Context(), `INSERT INTO warehouse_tool_credentials
 		(id, owner_user_id, name, secret_hash, scopes, path_prefixes, status, expires_at, integration_authorization_id, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,'active',$7,$8,NOW(),NOW())`, credentialID, item.OwnerUserID.String, credentialName, secretHash,
+		VALUES ($1,$2,$3,$4,$5,$6,'active',$7,$8,(NOW() AT TIME ZONE 'UTC'),(NOW() AT TIME ZONE 'UTC'))`, credentialID, item.OwnerUserID.String, credentialName, secretHash,
 		pq.Array([]string(item.ApprovedScopes)), pq.Array([]string(item.PathPrefixes)), item.AccessExpiresAt.Time, item.ID)
 	if err != nil {
 		_ = tx.Rollback()
@@ -704,7 +719,7 @@ func (h *IntegrationHandler) HandleExchange(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	response := map[string]any{"authorizationId": item.ID, "credentialId": credentialID, "secret": secret,
-		"scopes": []string(item.ApprovedScopes), "pathPrefixes": []string(item.PathPrefixes), "expiresAt": item.AccessExpiresAt.Time.UTC().Format(timeLayout)}
+		"scopes": []string(item.ApprovedScopes), "pathPrefixes": []string(item.PathPrefixes), "expiresAt": item.AccessExpiresAt.Time.UTC().Format(time.RFC3339)}
 	responseBytes, _ := json.Marshal(response)
 	ciphertext, err := h.secretBox.Seal(string(responseBytes))
 	if err != nil {
@@ -747,7 +762,7 @@ func (h *IntegrationHandler) HandleRevokeUser(w http.ResponseWriter, r *http.Req
 	if !h.allowRate(w, r, currentUser.ID, "authorization.revoke", 20) {
 		return
 	}
-	id := pathIDFromSuffix(r.URL.Path, "/api/v1/public/integrations/authorizations/", ":revoke")
+	id := pathIDFromSuffix(r.URL.Path, "/api/v2/public/integrations/authorizations/", ":revoke")
 	if id == "" {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization was not found")
 		return
@@ -760,22 +775,23 @@ func (h *IntegrationHandler) HandleRevokeClient(w http.ResponseWriter, r *http.R
 		h.writeError(w, r, http.StatusMethodNotAllowed, "INVALID_ARGUMENT", "method not allowed")
 		return
 	}
-	client, ok := h.authenticateClient(w, r)
-	if !ok {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, "wts_") {
+		h.writeError(w, r, 401, "UNAUTHORIZED", "the granted Tool credential is required")
 		return
 	}
-	if !h.allowRate(w, r, client.ID, "authorization.revoke", 20) {
+	if !h.allowRate(w, r, "public", "authorization.revoke.client", 60) {
 		return
 	}
-	id := pathIDFromSuffix(r.URL.Path, "/api/v1/public/integrations/clients/authorizations/", ":revoke")
+	id := pathIDFromSuffix(r.URL.Path, "/api/v2/public/integrations/clients/authorizations/", ":revoke")
 	if id == "" {
 		h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "authorization was not found")
 		return
 	}
-	h.revoke(w, r, id, "", client.ID, "authorization.revoke.client")
+	h.revoke(w, r, id, "", token, "authorization.revoke.client")
 }
 
-func (h *IntegrationHandler) revoke(w http.ResponseWriter, r *http.Request, id, ownerID, clientID, action string) {
+func (h *IntegrationHandler) revoke(w http.ResponseWriter, r *http.Request, id, ownerID, grantToken, action string) {
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		h.internalError(w, r, "begin integration authorization revocation", err)
@@ -786,9 +802,6 @@ func (h *IntegrationHandler) revoke(w http.ResponseWriter, r *http.Request, id, 
 	if ownerID != "" {
 		query += ` AND owner_user_id=$2`
 		args = append(args, ownerID)
-	} else {
-		query += ` AND client_id=$2`
-		args = append(args, clientID)
 	}
 	item, err := scanIntegrationAuthorization(tx.QueryRowContext(r.Context(), query+` FOR UPDATE`, args...))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -801,19 +814,34 @@ func (h *IntegrationHandler) revoke(w http.ResponseWriter, r *http.Request, id, 
 		h.internalError(w, r, "read authorization for revocation", err)
 		return
 	}
+	if ownerID == "" {
+		// Revocation retries remain idempotent after the token stops working for asset calls.
+		var hash string
+		err := tx.QueryRowContext(r.Context(), `SELECT secret_hash FROM warehouse_tool_credentials WHERE integration_authorization_id=$1 AND id=$2`, item.ID, item.CredentialID).Scan(&hash)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			h.internalError(w, r, "check grant revocation credential", err)
+			return
+		}
+		if err != nil || h.tokenHasher.Verify(hash, grantToken) != nil {
+			_ = tx.Rollback()
+			h.writeError(w, r, 404, "NOT_FOUND", "authorization was not found")
+			return
+		}
+	}
 	if item.Status != "revoked" {
 		if _, err := tx.ExecContext(r.Context(), `UPDATE warehouse_integration_authorizations SET status='revoked', state='', code_hash=NULL,
-			approval_response_ciphertext=NULL, exchange_response_ciphertext=NULL, exchange_response_expires_at=NULL, updated_at=NOW() WHERE id=$1`, item.ID); err != nil {
+			approval_response_ciphertext=NULL, exchange_response_ciphertext=NULL, exchange_response_expires_at=NULL, updated_at=(NOW() AT TIME ZONE 'UTC') WHERE id=$1`, item.ID); err != nil {
 			_ = tx.Rollback()
 			h.internalError(w, r, "revoke integration authorization", err)
 			return
 		}
-		if _, err := tx.ExecContext(r.Context(), `UPDATE warehouse_tool_credentials SET status='revoked', updated_at=NOW() WHERE integration_authorization_id=$1`, item.ID); err != nil {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE warehouse_tool_credentials SET status='revoked', updated_at=(NOW() AT TIME ZONE 'UTC') WHERE integration_authorization_id=$1`, item.ID); err != nil {
 			_ = tx.Rollback()
 			h.internalError(w, r, "revoke integration tool credential", err)
 			return
 		}
-		if err := h.insertAudit(r.Context(), tx, item.ID, item.ClientID, action, ownerID, item.ApprovedScopes, item.PathPrefixes, "success", middleware.RequestID(r.Context())); err != nil {
+		if err := h.insertAudit(r.Context(), tx, item.ID, item.ClientID, action, item.OwnerUserID.String, item.ApprovedScopes, item.PathPrefixes, "success", middleware.RequestID(r.Context())); err != nil {
 			_ = tx.Rollback()
 			h.internalError(w, r, "audit authorization revocation", err)
 			return
@@ -827,27 +855,20 @@ func (h *IntegrationHandler) revoke(w http.ResponseWriter, r *http.Request, id, 
 }
 
 func (h *IntegrationHandler) authorizationView(item *integrationAuthorization) map[string]any {
-	clientName := item.ClientID
-	if client, found := h.clientByID(item.ClientID); found {
-		clientName = client.Name
-	}
-	status := item.Status
-	if status == "pending" && !time.Now().Before(item.RequestExpiresAt) {
-		status = "expired"
-	}
-	if status == "active" && item.AccessExpiresAt.Valid && !time.Now().Before(item.AccessExpiresAt.Time) {
-		status = "expired"
+	clientName := item.ClientName
+	if clientName == "" {
+		clientName = item.ClientID
 	}
 	scopes := item.ApprovedScopes
 	if len(scopes) == 0 {
 		scopes = item.RequestedScopes
 	}
-	view := map[string]any{"id": item.ID, "clientId": item.ClientID, "clientName": clientName, "status": status,
-		"scopes": []string(scopes), "pathPrefixes": []string(item.PathPrefixes), "createdAt": item.CreatedAt.UTC().Format(timeLayout)}
+	view := map[string]any{"id": item.ID, "clientId": item.ClientID, "clientName": clientName, "status": item.Status,
+		"scopes": []string(scopes), "pathPrefixes": []string(item.PathPrefixes), "createdAt": item.CreatedAt.UTC().Format(time.RFC3339)}
 	if item.AccessExpiresAt.Valid {
-		view["expiresAt"] = item.AccessExpiresAt.Time.UTC().Format(timeLayout)
+		view["expiresAt"] = item.AccessExpiresAt.Time.UTC().Format(time.RFC3339)
 	} else {
-		view["expiresAt"] = item.RequestExpiresAt.UTC().Format(timeLayout)
+		view["expiresAt"] = item.RequestExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return view
 }
@@ -858,11 +879,25 @@ func (h *IntegrationHandler) validateUserPaths(w http.ResponseWriter, r *http.Re
 			h.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "the selected path is outside the user's accessible assets")
 			return false
 		}
-		if contains(scopes, toolcredential.ScopeAssetWrite) && !currentUser.CanAccess(prefix, "C") && !currentUser.CanAccess(prefix, "U") {
+		if contains(scopes, toolcredential.ScopeAssetWrite) && !currentUser.CanAccess(prefix, "C") {
 			h.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "the user does not have write access to the selected path")
 			return false
 		}
-		if !h.personalDirectoryExists(r.Context(), currentUser, prefix) {
+		if contains(scopes, toolcredential.ScopeAssetRead) {
+			if err := service.EnforceAppScope(r.Context(), h.config, prefix, "read"); err != nil {
+				h.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "the selected path exceeds the user's application read capability")
+				return false
+			}
+		}
+		if contains(scopes, toolcredential.ScopeAssetWrite) {
+			// The delegated write scope can both create and replace objects.
+			if service.EnforceAppScope(r.Context(), h.config, prefix, "create") != nil ||
+				service.EnforceAppScope(r.Context(), h.config, prefix, "update") != nil {
+				h.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "the selected path exceeds the user's application write capability")
+				return false
+			}
+		}
+		if !h.assetDirectoryExists(r.Context(), currentUser, prefix) {
 			h.writeError(w, r, http.StatusNotFound, "NOT_FOUND", "the selected directory does not exist or is not accessible")
 			return false
 		}
@@ -870,26 +905,24 @@ func (h *IntegrationHandler) validateUserPaths(w http.ResponseWriter, r *http.Re
 	return true
 }
 
-func (h *IntegrationHandler) personalDirectoryExists(ctx context.Context, currentUser *user.User, prefix string) bool {
+func (h *IntegrationHandler) assetDirectoryExists(ctx context.Context, currentUser *user.User, prefix string) bool {
 	if h.objects == nil {
 		return false
 	}
-	key := strings.TrimPrefix(prefix, "/personal")
-	key = strings.Trim(key, "/")
-	if key == "" {
-		_, err := h.objects.List(ctx, currentUser.Directory, "personal", "", '/')
-		return err == nil
+	ref, err := parseAssetPath(prefix, false)
+	if err != nil {
+		return false
 	}
-	parent := path.Dir(key)
+	parent := path.Dir(ref.Key)
 	parentPrefix := ""
 	if parent != "." {
 		parentPrefix = parent + "/"
 	}
-	listed, err := h.objects.List(ctx, currentUser.Directory, "personal", parentPrefix, '/')
+	listed, err := h.objects.List(ctx, currentUser.Directory, ref.Bucket, parentPrefix, '/')
 	if err != nil {
 		return false
 	}
-	wanted := key + "/"
+	wanted := ref.Key + "/"
 	for _, item := range listed.Prefixes {
 		if item == wanted {
 			return true
@@ -907,33 +940,6 @@ func (h *IntegrationHandler) currentUser(w http.ResponseWriter, r *http.Request)
 	return currentUser, true
 }
 
-func (h *IntegrationHandler) authenticateClient(w http.ResponseWriter, r *http.Request) (*config.IntegrationClientConfig, bool) {
-	clientID, secret, ok := r.BasicAuth()
-	if !ok || clientID == "" || secret == "" {
-		h.writeError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "integration client authentication is required")
-		return nil, false
-	}
-	secretDigest := sha256.Sum256([]byte(secret))
-	encodedDigest := base64.StdEncoding.EncodeToString(secretDigest[:])
-	for index := range h.config.Integrations.Clients {
-		client := &h.config.Integrations.Clients[index]
-		if client.ID == clientID && subtle.ConstantTimeCompare([]byte(encodedDigest), []byte(client.SecretHash)) == 1 {
-			return client, true
-		}
-	}
-	h.writeError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "integration client authentication failed")
-	return nil, false
-}
-
-func (h *IntegrationHandler) clientByID(id string) (*config.IntegrationClientConfig, bool) {
-	for index := range h.config.Integrations.Clients {
-		if h.config.Integrations.Clients[index].ID == id {
-			return &h.config.Integrations.Clients[index], true
-		}
-	}
-	return nil, false
-}
-
 func (h *IntegrationHandler) idempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if len(key) < 8 || len(key) > 200 || strings.ContainsAny(key, "\r\n") {
@@ -944,7 +950,7 @@ func (h *IntegrationHandler) idempotencyKey(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *IntegrationHandler) allowRate(w http.ResponseWriter, r *http.Request, subject, operation string, limit int) bool {
-	if _, err := h.db.ExecContext(r.Context(), `DELETE FROM warehouse_integration_rate_limits WHERE expires_at <= NOW()`); err != nil {
+	if _, err := h.db.ExecContext(r.Context(), `DELETE FROM warehouse_integration_rate_limits WHERE expires_at <= (NOW() AT TIME ZONE 'UTC')`); err != nil {
 		h.internalError(w, r, "clean expired integration request limits", err)
 		return false
 	}
@@ -1004,7 +1010,7 @@ func (h *IntegrationHandler) internalError(w http.ResponseWriter, r *http.Reques
 
 func scanIntegrationAuthorization(row interface{ Scan(...any) error }) (*integrationAuthorization, error) {
 	item := new(integrationAuthorization)
-	err := row.Scan(&item.ID, &item.RequestID, &item.ClientID, &item.OwnerUserID, &item.RedirectURI, &item.State,
+	err := row.Scan(&item.ID, &item.RequestID, &item.ClientID, &item.ClientName, &item.OwnerUserID, &item.RedirectURI, &item.State,
 		&item.CodeChallenge, &item.RequestedScopes, &item.ApprovedScopes, &item.PathPrefixes, &item.Status,
 		&item.RequestExpiresAt, &item.RequestedAccessExpiresAt, &item.AccessExpiresAt, &item.CreatedAt,
 		&item.CodeHash, &item.CodeExpiresAt, &item.CodeConsumedAt, &item.CreateRequestHash,
@@ -1014,9 +1020,16 @@ func scanIntegrationAuthorization(row interface{ Scan(...any) error }) (*integra
 }
 
 func (h *IntegrationHandler) insertAudit(ctx context.Context, tx *sql.Tx, authorizationID, clientID, action, ownerID string, scopes, paths []string, outcome, requestID string) error {
+	// No paths have been selected on create/deny. pq maps nil slices to SQL NULL.
+	if scopes == nil {
+		scopes = []string{}
+	}
+	if paths == nil {
+		paths = []string{}
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO warehouse_integration_audits
 		(id, authorization_id, client_id, owner_user_id, action, scopes, path_prefixes, outcome, request_id, created_at)
-		VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,NOW())`, "wia_"+uuid.NewString(), nullableText(authorizationID), clientID, ownerID, action,
+		VALUES ($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,(NOW() AT TIME ZONE 'UTC'))`, "wia_"+uuid.NewString(), nullableText(authorizationID), clientID, ownerID, action,
 		pq.Array(scopes), pq.Array(paths), outcome, requestID)
 	return err
 }
@@ -1060,15 +1073,16 @@ func normalizeIntegrationScopes(values []string) ([]string, bool) {
 	return result, true
 }
 
-func normalizePersonalPrefixes(values []string) ([]string, bool) {
+func normalizeAssetPrefixes(values []string) ([]string, bool) {
 	if len(values) == 0 || len(values) > 20 {
 		return nil, false
 	}
 	seen := map[string]bool{}
 	result := make([]string, 0, len(values))
 	for _, value := range values {
-		value = strings.TrimSpace(strings.ReplaceAll(value, "\\", "/"))
-		if !strings.HasPrefix(value, "/personal/") || strings.Contains(value, "//") {
+		trimmed := strings.TrimSuffix(value, "/")
+		if !strings.HasPrefix(value, "/") || strings.Contains(value, "//") ||
+			strings.ContainsAny(value, "\\\x00") || strings.TrimSpace(trimmed) != trimmed {
 			return nil, false
 		}
 		for _, part := range strings.Split(value, "/") {
@@ -1076,8 +1090,12 @@ func normalizePersonalPrefixes(values []string) ([]string, bool) {
 				return nil, false
 			}
 		}
-		normalized := path.Clean(value)
-		if normalized == "/personal" || !strings.HasPrefix(normalized, "/personal/") || seen[normalized] {
+		ref, err := parseAssetPath(value, false)
+		if err != nil {
+			return nil, false
+		}
+		normalized := ref.Path
+		if seen[normalized] {
 			return nil, false
 		}
 		seen[normalized] = true
@@ -1121,7 +1139,7 @@ func callbackURL(redirectURI, state, errorCode string) string {
 	if err != nil {
 		return redirectURI
 	}
-	query := parsed.Query()
+	query := url.Values{}
 	query.Set("state", state)
 	query.Set("error", errorCode)
 	parsed.Fragment = query.Encode()

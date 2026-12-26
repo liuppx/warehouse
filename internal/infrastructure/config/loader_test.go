@@ -9,59 +9,36 @@ import (
 	"time"
 )
 
-func TestValidateIntegrationsAcceptsRegisteredClient(t *testing.T) {
-	loader := NewLoader()
-	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	secretHash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+func TestIntegrationConfigurationUsesNodeWithoutPerAppSettings(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Integrations.PublicURL = "https://warehouse.example/"
-	cfg.Integrations.ExchangeMasterKey = key
-	cfg.Integrations.Clients = []IntegrationClientConfig{{
-		ID: "knowledge", Name: "Knowledge", SecretHash: secretHash,
-		RedirectURIs:  []string{"https://knowledge.example/warehouse/authorize/callback", "http://localhost:8002/warehouse/authorize/callback"},
-		AllowedScopes: []string{"asset:read", "asset:write"},
-	}}
+	loader := NewLoader()
 	if err := loader.validateIntegrations(cfg); err != nil {
-		t.Fatalf("expected integration client config to validate, got %v", err)
+		t.Fatal(err)
 	}
-	if cfg.Integrations.PublicURL != "https://warehouse.example" {
-		t.Fatalf("expected public URL normalization, got %q", cfg.Integrations.PublicURL)
+	cfg.Identity.NodeURL = "https://node.example/"
+	cfg.Integrations.PublicURL = "https://warehouse.example/"
+	cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	if err := loader.validateIntegrations(cfg); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestValidateIntegrationsRejectsUnsafeOrIncompleteConfig(t *testing.T) {
-	tests := []struct {
-		name   string
-		mutate func(*Config)
-	}{
-		{name: "missing exchange key", mutate: func(cfg *Config) {
-			cfg.Integrations.PublicURL = "https://warehouse.example"
-			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
-		}},
-		{name: "nonlocal HTTP callback", mutate: func(cfg *Config) {
-			cfg.Integrations.PublicURL = "https://warehouse.example"
-			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
-			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"http://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
-		}},
-		{name: "public URL cannot embed credentials", mutate: func(cfg *Config) {
-			cfg.Integrations.PublicURL = "https://operator:secret@warehouse.example"
-			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
-			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:read"}}}
-		}},
-		{name: "unsupported scope", mutate: func(cfg *Config) {
-			cfg.Integrations.PublicURL = "https://warehouse.example"
-			cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
-			cfg.Integrations.Clients = []IntegrationClientConfig{{ID: "knowledge", Name: "Knowledge", SecretHash: base64.StdEncoding.EncodeToString(make([]byte, 32)), RedirectURIs: []string{"https://knowledge.example/callback"}, AllowedScopes: []string{"asset:delete"}}}
-		}},
+	if cfg.Identity.NodeURL != "https://node.example" || cfg.Integrations.PublicURL != "https://warehouse.example" {
+		t.Fatal("origins not normalized")
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			cfg := DefaultConfig()
-			test.mutate(cfg)
-			if err := NewLoader().validateIntegrations(cfg); err == nil {
-				t.Fatal("expected invalid integration configuration to be rejected")
-			}
-		})
+	for _, raw := range []string{"", "https://user@node.example", "http://node.example", "https://node.example/path"} {
+		invalid := *cfg
+		invalid.Identity.NodeURL = raw
+		if loader.validateIntegrations(&invalid) == nil {
+			t.Errorf("accepted node origin %q", raw)
+		}
+		invalid = *cfg
+		invalid.Integrations.PublicURL = raw
+		if loader.validateIntegrations(&invalid) == nil {
+			t.Errorf("accepted public origin %q", raw)
+		}
+	}
+	cfg.Integrations.ExchangeMasterKey = "invalid"
+	if loader.validateIntegrations(cfg) == nil {
+		t.Fatal("accepted invalid exchange key")
 	}
 }
 
@@ -146,7 +123,7 @@ func TestLoadMasterKeysFromYAMLWithoutEnvironmentOverrides(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.yaml")
 	dataDir := filepath.Join(root, "webdav")
-	configData := []byte("webdav:\n  directory: \"" + dataDir + "\"\nweb3:\n  jwt_secret: \"test-only-jwt-secret-with-at-least-32-chars\"\ns3:\n  credential_master_key: \"" + s3Key + "\"\nintegrations:\n  exchange_master_key: \"" + exchangeKey + "\"\n")
+	configData := []byte("webdav:\n  directory: \"" + dataDir + "\"\nweb3:\n  jwt_secret: \"test-only-jwt-secret-with-at-least-32-chars\"\ns3:\n  credential_master_key: \"" + s3Key + "\"\nidentity:\n  node_url: https://node.example\nintegrations:\n  public_url: https://warehouse.example\n  exchange_master_key: \"" + exchangeKey + "\"\n")
 	if err := os.WriteFile(configPath, configData, 0600); err != nil {
 		t.Fatal(err)
 	}

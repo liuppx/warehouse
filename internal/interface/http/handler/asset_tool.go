@@ -174,7 +174,7 @@ func (h *AssetToolHandler) HandleCall(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_TOOL", "tool name is required")
 		return
 	}
-	if err := authorizeToolCredential(r, req.Name, req.Arguments); err != nil {
+	if err := authorizeToolCredential(r, u, req.Name, req.Arguments); err != nil {
 		h.recordToolAudit(r, req.Name, req.Arguments, "denied", "")
 		h.writeError(w, r, http.StatusForbidden, "TOOL_CREDENTIAL_SCOPE_DENIED", err.Error())
 		return
@@ -247,7 +247,7 @@ func (h *AssetToolHandler) recordToolAudit(r *http.Request, name string, raw jso
 	_ = h.auditRepo.RecordAudit(r.Context(), &toolcredential.AuditEvent{ID: "wta_" + uuid.NewString(), CredentialID: credential.CredentialID, OwnerUserID: u.ID, ToolName: name, Action: name, Path: target, Outcome: outcome, RequestID: requestID, TraceID: strings.TrimSpace(r.Header.Get("X-Trace-ID")), CreatedAt: time.Now()})
 }
 
-func authorizeToolCredential(r *http.Request, name string, raw json.RawMessage) error {
+func authorizeToolCredential(r *http.Request, owner *user.User, name string, raw json.RawMessage) error {
 	credential, ok := middleware.GetToolCredentialContext(r.Context())
 	if !ok {
 		return nil
@@ -270,8 +270,9 @@ func authorizeToolCredential(r *http.Request, name string, raw json.RawMessage) 
 		return nil
 	}
 	var value struct {
-		Path   string `json:"path"`
-		Prefix string `json:"prefix"`
+		Path      string `json:"path"`
+		Prefix    string `json:"prefix"`
+		Overwrite bool   `json:"overwrite"`
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return errors.New("invalid tool arguments")
@@ -280,10 +281,17 @@ func authorizeToolCredential(r *http.Request, name string, raw json.RawMessage) 
 	if name == assetToolObjectList {
 		target = value.Prefix
 	}
-	if target == "" {
-		return errors.New("path or prefix is required")
+	ref, err := parseAssetPath(target, name == assetToolObjectList)
+	if err != nil {
+		return errors.New("invalid tool asset path")
 	}
-	clean := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(target, "\\", "/"), "/"))
+	clean := strings.TrimSuffix(ref.Path, "/")
+	if owner.Permissions == nil || !owner.CanAccess(clean, "R") {
+		return errors.New("owner no longer has read access to this path")
+	}
+	if name == assetToolObjectPut && (!owner.CanAccess(clean, "C") || (value.Overwrite && !owner.CanAccess(clean, "U"))) {
+		return errors.New("owner does not have the requested write access")
+	}
 	for _, prefix := range credential.PathPrefixes {
 		prefix = path.Clean("/" + strings.TrimLeft(prefix, "/"))
 		if clean == prefix || strings.HasPrefix(clean, strings.TrimSuffix(prefix, "/")+"/") {
@@ -432,18 +440,37 @@ func (h *AssetToolHandler) callObjectList(w http.ResponseWriter, r *http.Request
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_DELIMITER", "delimiter must be / when provided")
 		return assetObjectListResponse{}, false
 	}
+	// Object listing uses a textual prefix. A directory grant must never
+	// match a sibling such as docs2 when the caller supplies docs.
+	if credential, ok := middleware.GetToolCredentialContext(r.Context()); ok && ref.Key != "" && !strings.HasSuffix(ref.Key, "/") {
+		for _, root := range credential.PathPrefixes {
+			if ref.Path == strings.TrimSuffix(root, "/") {
+				ref.Key += "/"
+				ref.Path += "/"
+				break
+			}
+		}
+	}
 	result, err := h.objects.List(r.Context(), u.Directory, ref.Bucket, ref.Key, delimiter)
 	if err != nil {
 		h.writeObjectError(w, r, err)
 		return assetObjectListResponse{}, false
 	}
 	objects := make([]assetObjectResponse, 0, len(result.Objects))
+	_, scoped := middleware.GetToolCredentialContext(r.Context())
 	for _, info := range result.Objects {
+		if scoped && !u.CanAccess("/"+ref.Bucket+"/"+info.Key, "R") {
+			continue
+		}
 		objects = append(objects, assetObjectResponseForInfo(info, ""))
 	}
 	prefixes := make([]string, 0, len(result.Prefixes))
 	for _, prefix := range result.Prefixes {
-		prefixes = append(prefixes, "/"+ref.Bucket+"/"+prefix)
+		dir := "/" + ref.Bucket + "/" + prefix
+		if scoped && !u.CanAccess(strings.TrimSuffix(dir, "/"), "R") {
+			continue
+		}
+		prefixes = append(prefixes, dir)
 	}
 	return assetObjectListResponse{Prefix: ref.Path, Objects: objects, Prefixes: prefixes}, true
 }

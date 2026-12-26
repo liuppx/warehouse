@@ -300,17 +300,17 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/authorizations": {
+    "/api/v2/public/integrations/authorizations": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** 列出当前用户批准的集成授权 */
+        /** 列出当前用户处理的应用授权 */
         get: operations["listIntegrationAuthorizations"];
         put?: never;
-        /** 由已登记应用创建待用户确认的资产授权 */
+        /** 核验 Node 上架信息和回调后创建待用户确认的资产授权 */
         post: operations["createIntegrationAuthorization"];
         delete?: never;
         options?: never;
@@ -318,7 +318,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/requests/{requestid}": {
+    "/api/v2/public/integrations/requests/{requestid}": {
         parameters: {
             query?: never;
             header?: never;
@@ -335,7 +335,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/authorizations/{authorizationid}:approve": {
+    "/api/v2/public/integrations/authorizations/{authorizationid}:approve": {
         parameters: {
             query?: never;
             header?: never;
@@ -352,7 +352,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/authorizations/{authorizationid}:deny": {
+    "/api/v2/public/integrations/authorizations/{authorizationid}:deny": {
         parameters: {
             query?: never;
             header?: never;
@@ -369,7 +369,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/authorizations/{authorizationid}": {
+    "/api/v2/public/integrations/authorizations/{authorizationid}": {
         parameters: {
             query?: never;
             header?: never;
@@ -386,7 +386,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/codes:exchange": {
+    "/api/v2/public/integrations/codes:exchange": {
         parameters: {
             query?: never;
             header?: never;
@@ -403,7 +403,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/authorizations/{authorizationid}:revoke": {
+    "/api/v2/public/integrations/authorizations/{authorizationid}:revoke": {
         parameters: {
             query?: never;
             header?: never;
@@ -420,7 +420,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/integrations/clients/authorizations/{authorizationid}:revoke": {
+    "/api/v2/public/integrations/clients/authorizations/{authorizationid}:revoke": {
         parameters: {
             query?: never;
             header?: never;
@@ -429,7 +429,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 已登记集成应用撤销自己创建的授权 */
+        /** 应用凭该授权签发的 Tool 凭证撤销授权 */
         post: operations["revokeClientIntegrationAuthorization"];
         delete?: never;
         options?: never;
@@ -1775,6 +1775,8 @@ export interface components {
             request_id: string;
         };
         IntegrationAuthorizationCreateRequest: {
+            /** @description Node 应用中心的 applications.uid */
+            appId: string;
             /** Format: uri */
             redirectUri: string;
             state: string;
@@ -1782,7 +1784,10 @@ export interface components {
             /** @constant */
             codeChallengeMethod: "S256";
             scopes: ("asset:read" | "asset:write")[];
-            /** @enum {integer} */
+            /**
+             * @default 2592000
+             * @enum {integer}
+             */
             expiresIn: 86400 | 604800 | 2592000;
         };
         IntegrationAuthorizationCreateResponse: {
@@ -1796,6 +1801,8 @@ export interface components {
             maxExpiresAt: string;
         };
         IntegrationAuthorizationRequestSummary: {
+            /** Format: uri */
+            callbackOrigin: string;
             id: string;
             clientId: string;
             clientName: string;
@@ -1805,7 +1812,7 @@ export interface components {
             /** Format: date-time */
             maxExpiresAt: string;
             /** @enum {string} */
-            status: "pending" | "expired";
+            status: "pending" | "approved" | "denied" | "active" | "expired" | "revoked";
         };
         IntegrationAuthorizationApproveRequest: {
             scopes: ("asset:read" | "asset:write")[];
@@ -1838,6 +1845,7 @@ export interface components {
             nextPageToken: string | null;
         };
         IntegrationCodeExchangeRequest: {
+            appId: string;
             code: string;
             /** Format: uri */
             redirectUri: string;
@@ -1846,7 +1854,7 @@ export interface components {
         IntegrationCodeExchangeResponse: {
             authorizationId: string;
             credentialId: string;
-            secret: string;
+            readonly secret: string;
             scopes: ("asset:read" | "asset:write")[];
             pathPrefixes: string[];
             /** Format: date-time */
@@ -3194,7 +3202,9 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationAuthorizationList"];
                 };
             };
+            400: components["responses"]["IntegrationError"];
             401: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
         };
     };
     createIntegrationAuthorization: {
@@ -3222,8 +3232,10 @@ export interface operations {
                 };
             };
             400: components["responses"]["IntegrationError"];
-            401: components["responses"]["IntegrationError"];
+            403: components["responses"]["IntegrationError"];
             409: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
+            503: components["responses"]["IntegrationError"];
         };
     };
     getIntegrationAuthorizationRequest: {
@@ -3247,7 +3259,11 @@ export interface operations {
                 };
             };
             401: components["responses"]["IntegrationError"];
+            403: components["responses"]["IntegrationError"];
             404: components["responses"]["IntegrationError"];
+            409: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
+            503: components["responses"]["IntegrationError"];
         };
     };
     approveIntegrationAuthorization: {
@@ -3282,6 +3298,8 @@ export interface operations {
             404: components["responses"]["IntegrationError"];
             409: components["responses"]["IntegrationError"];
             410: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
+            503: components["responses"]["IntegrationError"];
         };
     };
     denyIntegrationAuthorization: {
@@ -3306,9 +3324,14 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationAuthorizationDecisionResponse"];
                 };
             };
+            400: components["responses"]["IntegrationError"];
             401: components["responses"]["IntegrationError"];
+            403: components["responses"]["IntegrationError"];
             404: components["responses"]["IntegrationError"];
             409: components["responses"]["IntegrationError"];
+            410: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
+            503: components["responses"]["IntegrationError"];
         };
     };
     getIntegrationAuthorization: {
@@ -3361,9 +3384,12 @@ export interface operations {
             };
             400: components["responses"]["IntegrationError"];
             401: components["responses"]["IntegrationError"];
+            403: components["responses"]["IntegrationError"];
             404: components["responses"]["IntegrationError"];
             409: components["responses"]["IntegrationError"];
             410: components["responses"]["IntegrationError"];
+            429: components["responses"]["IntegrationError"];
+            503: components["responses"]["IntegrationError"];
         };
     };
     revokeUserIntegrationAuthorization: {

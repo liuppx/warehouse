@@ -25,7 +25,12 @@ type ToolCredentialRepository interface {
 func (r *PostgresToolCredentialRepository) FindByID(ctx context.Context, id string) (*toolcredential.Credential, error) {
 	item := new(toolcredential.Credential)
 	var scopes, paths pq.StringArray
-	err := r.db.QueryRowContext(ctx, `SELECT id, owner_user_id, name, secret_hash, scopes, path_prefixes, status, expires_at, last_used_at, created_at, updated_at FROM warehouse_tool_credentials WHERE id=$1`, id).Scan(&item.ID, &item.OwnerUserID, &item.Name, &item.SecretHash, &scopes, &paths, &item.Status, &item.ExpiresAt, &item.LastUsedAt, &item.CreatedAt, &item.UpdatedAt)
+	err := r.db.QueryRowContext(ctx, `SELECT id, owner_user_id, name, secret_hash, scopes, path_prefixes, status, expires_at, last_used_at, created_at, updated_at FROM warehouse_tool_credentials c WHERE c.id=$1
+		AND (c.integration_authorization_id IS NULL OR EXISTS (
+			SELECT 1 FROM warehouse_integration_authorizations a
+			WHERE a.id=c.integration_authorization_id AND a.credential_id=c.id
+			AND a.owner_user_id=c.owner_user_id AND a.status='active' AND a.access_expires_at > (NOW() AT TIME ZONE 'UTC')
+		))`, id).Scan(&item.ID, &item.OwnerUserID, &item.Name, &item.SecretHash, &scopes, &paths, &item.Status, &item.ExpiresAt, &item.LastUsedAt, &item.CreatedAt, &item.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, sql.ErrNoRows
 	}
@@ -58,7 +63,7 @@ func (r *PostgresToolCredentialRepository) Create(ctx context.Context, item *too
 }
 
 func (r *PostgresToolCredentialRepository) ListByOwner(ctx context.Context, ownerID string) ([]*toolcredential.Credential, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, owner_user_id, name, secret_hash, scopes, path_prefixes, status, expires_at, last_used_at, created_at, updated_at FROM warehouse_tool_credentials WHERE owner_user_id=$1 ORDER BY created_at DESC`, ownerID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, owner_user_id, name, secret_hash, scopes, path_prefixes, status, expires_at, last_used_at, created_at, updated_at FROM warehouse_tool_credentials WHERE owner_user_id=$1 AND integration_authorization_id IS NULL ORDER BY created_at DESC`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("list tool credentials: %w", err)
 	}
@@ -80,7 +85,7 @@ func (r *PostgresToolCredentialRepository) ListByOwner(ctx context.Context, owne
 }
 
 func (r *PostgresToolCredentialRepository) RevokeByID(ctx context.Context, ownerID, id string) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE warehouse_tool_credentials SET status=$1, updated_at=NOW() WHERE owner_user_id=$2 AND id=$3`, toolcredential.StatusRevoked, ownerID, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE warehouse_tool_credentials SET status=$1, updated_at=NOW() WHERE owner_user_id=$2 AND id=$3 AND integration_authorization_id IS NULL`, toolcredential.StatusRevoked, ownerID, id)
 	if err != nil {
 		return fmt.Errorf("revoke tool credential: %w", err)
 	}
@@ -100,7 +105,7 @@ func (r *PostgresToolCredentialRepository) TouchByID(ctx context.Context, id str
 }
 
 func (r *PostgresToolCredentialRepository) RotateByID(ctx context.Context, ownerID, id, secretHash string, expiresAt time.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE warehouse_tool_credentials SET secret_hash=$1, expires_at=$2, status=$3, updated_at=NOW() WHERE owner_user_id=$4 AND id=$5`, secretHash, expiresAt, toolcredential.StatusActive, ownerID, id)
+	result, err := r.db.ExecContext(ctx, `UPDATE warehouse_tool_credentials SET secret_hash=$1, expires_at=$2, status=$3, updated_at=NOW() WHERE owner_user_id=$4 AND id=$5 AND integration_authorization_id IS NULL`, secretHash, expiresAt, toolcredential.StatusActive, ownerID, id)
 	if err != nil {
 		return fmt.Errorf("rotate tool credential: %w", err)
 	}

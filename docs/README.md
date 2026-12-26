@@ -10,7 +10,7 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | 理解文件位置、权限和容量 | [核心概念](architecture/核心概念.md) → [系统架构](architecture/系统架构.md) → [数据结构](architecture/数据结构.md) |
 | 接入 Warehouse 接口或文件协议 | [OpenAPI](openapi/README.md) → [WebDAV 请求链路](protocols/WebDAV请求链路.md)或 [S3 协议](protocols/S3协议.md) |
 | 让 Knowledge、Skill 或模型客户端访问资产 | [Knowledge 数据接入](integrations/Knowledge数据接入.md)或[大模型接入规范](integrations/大模型接入规范.md) → [资产 Tool 契约](integrations/资产Tool契约.md) → [Tool 凭证与授权](identity/Tool凭证与授权方案.md) |
-| 让 Knowledge 从产品内发起 Warehouse 目录授权 | [Knowledge 应用授权 API 契约](integrations/Knowledge应用授权API契约.md)（设计稿，尚未实现） |
+| 让社区应用从产品内发起 Warehouse 资产授权 | [社区应用授权 API 契约](integrations/应用授权API契约.md) |
 | 确认生产拓扑、安装、升级或排查故障 | [部署架构](architecture/部署架构.md) → [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
 | 了解当前集群拓扑或评审后续能力 | [部署架构](architecture/部署架构.md#本地盘集群拓扑) → [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群部署操作](operations/部署手册.md#本地盘集群部署) → [平台能力演进](architecture/演进/平台能力演进.md) |
 

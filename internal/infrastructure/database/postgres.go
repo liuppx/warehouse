@@ -188,6 +188,7 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
 			UNIQUE(client_id, create_idempotency_hash)
 		)`,
+		`ALTER TABLE warehouse_integration_authorizations ADD COLUMN IF NOT EXISTS client_name TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_owner_status
 			ON warehouse_integration_authorizations(owner_user_id, status, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_warehouse_integration_request_expiry
