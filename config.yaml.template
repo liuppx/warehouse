@@ -1,4 +1,19 @@
 # Warehouse Server Configuration Example
+#
+# Secret generation commands
+# --------------------------
+# Generate a new 32-byte Base64 key for an enabled S3 endpoint:
+#   openssl rand -base64 32
+# Generate a new 32-byte Base64 key for integration authorization exchanges:
+#   openssl rand -base64 32
+# Generate a Web3 JWT secret or a cluster forwarding secret:
+#   openssl rand -hex 32
+# Generate the Knowledge OAuth client secret and its Warehouse registration hash:
+#   export KNOWLEDGE_OAUTH_CLIENT_SECRET="$(openssl rand -base64 32)"
+#   printf '%s' "$KNOWLEDGE_OAUTH_CLIENT_SECRET" | openssl dgst -sha256 -binary | base64
+# Keep the client secret only in Knowledge's knowledge.toml. Put the digest in
+# integrations.clients[].secret_hash. Never commit generated values or replace
+# an existing production key unless a documented key rotation is in progress.
 
 # Server Configuration
 server:
@@ -37,7 +52,7 @@ node:
   role: "cluster" # 集群成员角色；负责节点和副本节点按每个用户的存储归属分配
   advertise_url: "" # 当前节点对其他实例暴露的 internal 基地址，例如 http://127.0.0.1:6065
   login_node_id: "" # 可选，standalone 登录路由配置
-  forwarding_secret: "" # cluster 节点共用，建议通过 WEBDAV_NODE_FORWARDING_SECRET 提供
+  forwarding_secret: "" # cluster nodes share this value; generate with: openssl rand -hex 32
   replica_directory: "" # 可选，cluster 节点独立于 webdav.directory 的本地副本目录
   replica_interval: 10s
   replica_timeout: 15m
@@ -67,7 +82,7 @@ s3:
   cert_file: ""
   key_file: ""
   region: "us-east-1"
-  credential_master_key: "" # base64-encoded 32-byte key, required when S3 is enabled
+  credential_master_key: "" # required when enabled; generate with: openssl rand -base64 32
   read_timeout: 5m
   write_timeout: 5m
   idle_timeout: 60s
@@ -83,7 +98,7 @@ webdav:
 
 # Web3 Authentication Configuration
 web3:
-  jwt_secret: "your-super-secret-jwt-key-at-least-32-characters-long"
+  jwt_secret: "your-super-secret-jwt-key-at-least-32-characters-long" # replace; generate with: openssl rand -hex 32
   token_expiration: 24h
   refresh_token_expiration: 720h
   auto_create_on_challenge: true
@@ -120,13 +135,13 @@ identity:
 # 0600. It must remain stable while integration exchange records are retained.
 integrations:
   public_url: "https://warehouse.example"
-  exchange_master_key: "" # base64-encoded 32-byte key, required when clients are registered
+  exchange_master_key: "" # required with clients; generate with: openssl rand -base64 32
   clients: []
   # Example registration:
   # clients:
   #   - id: "knowledge"
   #     name: "Knowledge"
-  #     secret_hash: "<base64 SHA-256 digest>"
+  #     secret_hash: "<base64 SHA-256 digest from the command above>"
   #     redirect_uris:
   #       - "https://knowledge.example/warehouse/authorize/callback"
   #       - "http://localhost:8002/warehouse/authorize/callback"
