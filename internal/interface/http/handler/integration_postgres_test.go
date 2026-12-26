@@ -76,7 +76,15 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 	if err := users.Save(t.Context(), owner); err != nil {
 		t.Fatal(err)
 	}
+	secondOwner := user.NewUser("bob", "bob")
+	secondOwner.Permissions = user.FullPermissions()
+	if err := users.Save(t.Context(), secondOwner); err != nil {
+		t.Fatal(err)
+	}
 	objects := service.NewObjectService(t.TempDir())
+	if _, err := objects.PutForUser(t.Context(), secondOwner, "personal", "demo/docs/bob.md", strings.NewReader("bob")); err != nil {
+		t.Fatal(err)
+	}
 	for _, bucket := range []string{"personal", "apps", "services"} {
 		for _, key := range []string{"demo/docs/file.md", "demo/docs2/private.md"} {
 			if _, err := objects.PutForUser(t.Context(), owner, bucket, key, strings.NewReader("test")); err != nil {
@@ -199,7 +207,7 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		path := "authorizations/" + requested["id"].(string)
 		approve := payload{"scopes": []string{"asset:read"}, "pathPrefixes": []string{"/personal/demo/docs", "/apps/demo/docs", "/services/demo/docs"}, "expiresAt": time.Now().UTC().Add(time.Hour)}
 		decision := call(h.HandleApprove, path+":approve", "", "approve-key", approve, 200)
-		browserUser = user.NewUser("bob", "bob")
+		browserUser = secondOwner
 		call(h.HandleRequest, "requests/"+requested["requestId"].(string), "", "", nil, 404)
 		call(h.HandleDetail, path, "", "", nil, 404)
 		call(h.HandleRevokeUser, path+":revoke", "", "", nil, 404)
@@ -251,7 +259,42 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 			}
 		}
 		call(h.HandleExchange, "codes:exchange", client.ID, "another-key", exchange, 409)
-		call(h.HandleRevokeClient, "clients/"+path+":revoke", "wts_unrelated", "", nil, 404)
+		// The same Node application and path can be approved independently by two users.
+		browserUser = secondOwner
+		secondVerifier := strings.Repeat("b", 48)
+		secondDigest := sha256.Sum256([]byte(secondVerifier))
+		secondRequest := call(h.HandleCreate, "authorizations", client.ID, "second-user-key", payload{
+			"redirectUri": client.Callback, "state": strings.Repeat("b", 32), "scopes": []string{"asset:read"},
+			"codeChallenge": base64.RawURLEncoding.EncodeToString(secondDigest[:]), "codeChallengeMethod": "S256",
+		}, 201)
+		if secondRequest["id"] == requested["id"] {
+			t.Fatal("different users shared an authorization")
+		}
+		secondPath := "authorizations/" + secondRequest["id"].(string)
+		// Pending requests grant no access, even for a previously approved app.
+		if len(call(h.HandleList, "authorizations?clientId="+client.ID, "", "", nil, 200)["items"].([]any)) != 0 {
+			t.Fatal("user inherited another user's authorization or a pending request")
+		}
+		approved := call(h.HandleApprove, secondPath+":approve", "", "approve-key", payload{
+			"scopes": []string{"asset:read"}, "pathPrefixes": []string{"/personal/demo/docs"}, "expiresAt": time.Now().UTC().Add(time.Hour),
+		}, 200)
+		secondRedirect, err := url.Parse(approved["redirectUrl"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondFragment, err := url.ParseQuery(secondRedirect.Fragment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondResult := call(h.HandleExchange, "codes:exchange", client.ID, "second-exchange-key", payload{
+			"code": secondFragment.Get("code"), "redirectUri": client.Callback, "codeVerifier": secondVerifier,
+		}, 200)
+		secondCredentials := &domainauth.BearerCredentials{Token: secondResult["secret"].(string)}
+		call(h.HandleRevokeClient, "clients/"+path+":revoke", secondCredentials.Token, "", nil, 404)
+		browserUser = owner
+		call(h.HandleDetail, secondPath, "", "", nil, 404)
+		call(h.HandleRevokeUser, secondPath+":revoke", "", "", nil, 404)
+
 		credentials := &domainauth.BearerCredentials{Token: result["secret"].(string)}
 		current, err := authenticator.Authenticate(t.Context(), credentials)
 		if err != nil || current.ID != owner.ID {
@@ -260,7 +303,7 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		enrich := func(ctx context.Context) context.Context { return authenticator.EnrichContext(ctx, credentials) }
 		for _, prefix := range approve["pathPrefixes"].([]string) {
 			rec := executeAssetToolWithContext(t, tools, current, payload{"name": assetToolObjectList, "arguments": payload{"prefix": prefix, "delimiter": "/"}}, enrich)
-			if rec.Code != 200 || !strings.Contains(rec.Body.String(), prefix+"/file.md") || strings.Contains(rec.Body.String(), "docs2") {
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), prefix+"/file.md") || strings.Contains(rec.Body.String(), "docs2") || strings.Contains(rec.Body.String(), "bob.md") {
 				t.Fatalf("list %s must return only the approved directory's children: %d %s", prefix, rec.Code, rec.Body.String())
 			}
 		}
@@ -290,6 +333,17 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		if _, err = authenticator.Authenticate(t.Context(), credentials); err == nil {
 			t.Fatal("revoked Tool credential still works")
 		}
+		secondCurrent, err := authenticator.Authenticate(t.Context(), secondCredentials)
+		if err != nil || secondCurrent.ID != secondOwner.ID {
+			t.Fatal("revocation affected another user's grant")
+		}
+		secondList := executeAssetToolWithContext(t, tools, secondCurrent, payload{"name": assetToolObjectList, "arguments": payload{"prefix": "/personal/demo/docs/", "delimiter": "/"}}, func(ctx context.Context) context.Context { return authenticator.EnrichContext(ctx, secondCredentials) })
+		if secondList.Code != 200 || !strings.Contains(secondList.Body.String(), "/personal/demo/docs/bob.md") || strings.Contains(secondList.Body.String(), "/file.md") {
+			t.Fatal("second user did not retain isolated access to their own directory")
+		}
+		browserUser = secondOwner
+		call(h.HandleRevokeUser, secondPath+":revoke", "", "", nil, 200)
+		browserUser = owner
 		expiring := call(h.HandleCreate, "authorizations", client.ID, "expire-create", create, 201)
 		approval := call(h.HandleApprove, "authorizations/"+expiring["id"].(string)+":approve", "", "expire-approve", approve, 200)
 		callback, err := url.Parse(approval["redirectUrl"].(string))
