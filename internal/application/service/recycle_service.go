@@ -294,12 +294,20 @@ func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash, newNam
 	if err != nil {
 		return fmt.Errorf("failed to locate recycle file: %w", err)
 	}
-	if err := renameRecycleItemNoReplace(recyclePath, fullPath); err != nil {
+	var markerDelta int64
+	if item.IsDir && newName != "" && targetPath != filepath.ToSlash(filepath.Clean(item.Path)) {
+		markerDelta, err = restoreWalletDirectory(u, recyclePath, fullPath, item.Path)
+	} else {
+		err = renameRecycleItemNoReplace(recyclePath, fullPath)
+	}
+	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return ErrRecycleTargetExists
 		}
 		return fmt.Errorf("failed to restore file: %w", err)
 	}
+
+	s.applyUsedSpaceDelta(ctx, u, markerDelta)
 
 	s.logger.Info("recovering file",
 		zap.String("username", u.Username),

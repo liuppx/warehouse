@@ -4,6 +4,7 @@ import {
   ENCRYPTED_DIRECTORY_MARKER,
   buildEncryptedDirectoryMetadata,
   buildEncryptedDirectoryMetadataPath,
+  buildEncryptedDirectoryPasswordContext,
   getEncryptedDirectoryPassword,
   isEncryptedDirectoryMetadataFileName,
   isPathInsideEncryptedRoot,
@@ -66,6 +67,18 @@ describe('encryptedDirectory helpers', () => {
     expect(restoredDirectoryRoot('personal/旧目录/', '')).toBe('/personal/旧目录')
     expect(restoredDirectoryRoot('/personal/a/旧目录/', '恢复 #1')).toBe('/personal/a/恢复 #1')
     expect(restoredDirectoryRoot('/archive', 'restored')).toBe('/restored')
+  })
+
+  it('keeps the wallet context across restores and supports legacy markers', () => {
+    for (const source of ['wallet', 'wallet+password'] as const) {
+      const marker = buildEncryptedDirectoryMetadata('aes-256-gcm', source, '/personal/旧目录/')
+      expect(marker.passwordContext).toBe('/personal/旧目录')
+      expect(buildEncryptedDirectoryPasswordContext('/personal/new', marker.passwordContext)).toBe('/personal/旧目录')
+    }
+    expect(buildEncryptedDirectoryMetadata('aes-256-gcm', 'manual', '/private')).not.toHaveProperty('passwordContext')
+    expect(buildEncryptedDirectoryPasswordContext('personal/legacy/')).toBe('/personal/legacy')
+    expect(() => buildEncryptedDirectoryPasswordContext('/personal/new', '')).toThrow()
+    expect(() => buildEncryptedDirectoryPasswordContext('/personal/new', 'relative')).toThrow()
   })
 
   it('builds encrypted metadata and metadata file path', () => {

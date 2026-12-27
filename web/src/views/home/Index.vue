@@ -1125,6 +1125,7 @@ function normalizeEncryptedDirectoryMetadata(value: unknown): EncryptedDirectory
     encrypted: true,
     cipherSuite: normalizeCipherSuite(payload.cipherSuite),
     passwordSource: normalizeEncryptedDirectoryPasswordSource(payload.passwordSource),
+    passwordContext: payload.passwordContext,
     createdAt: typeof payload.createdAt === 'string' && payload.createdAt ? payload.createdAt : new Date(0).toISOString()
   }
 }
@@ -1210,12 +1211,15 @@ function getEncryptedDirectoryProtectionLabelForRoot(rootPath: string | null | u
 
 async function buildEncryptedDirectoryCryptoOptions(rootPath: string, suite?: string) {
   const normalizedRoot = normalizeEncryptedRootPath(rootPath)
+  // A preview or upload can start before the background marker read completes.
+  const metadata = await fetchEncryptedDirectoryMetadata(normalizedRoot)
+  if (!metadata) throw new Error('无法读取加密目录元数据，请刷新目录后重试')
   const passwordSource = getEncryptedDirectoryPasswordSource(normalizedRoot)
   const password = passwordSource === 'wallet' ? '' : await ensureEncryptedDirectoryPassword(normalizedRoot)
   return {
     password,
     passwordSource,
-    passwordContext: buildEncryptedDirectoryPasswordContext(normalizedRoot),
+    passwordContext: buildEncryptedDirectoryPasswordContext(normalizedRoot, metadata.passwordContext),
     suite: suite || getEncryptedDirectoryCipherSuite(normalizedRoot)
   }
 }
@@ -5485,7 +5489,7 @@ async function createEncryptedDirectoryMarker(
 ) {
   const token = localStorage.getItem('authToken') || ''
   const metadataPath = buildEncryptedDirectoryMetadataPath(directoryPath)
-  const metadata = buildEncryptedDirectoryMetadata(cipherSuite, passwordSource)
+  const metadata = buildEncryptedDirectoryMetadata(cipherSuite, passwordSource, directoryPath)
   const response = await fetch(buildDavPath(metadataPath), {
     method: 'PUT',
     headers: {
