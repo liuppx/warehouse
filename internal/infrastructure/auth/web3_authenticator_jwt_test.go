@@ -256,7 +256,7 @@ func cloneUser(in *user.User) *user.User {
 			if rule == nil {
 				continue
 			}
-			rCopy := *rule
+			rCopy := user.Rule{Path: rule.Path, Regex: rule.Regex}
 			if rule.Permissions != nil {
 				p := *rule.Permissions
 				rCopy.Permissions = &p

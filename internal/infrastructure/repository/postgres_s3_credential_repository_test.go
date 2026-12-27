@@ -59,7 +59,7 @@ func TestS3CredentialListDoesNotResolveSecrets(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows(append(columns, "secret_ciphertext")).
 				AddRow("1", "owner", "first", "a", 1, "/personal", "read", "active", nil, now, now, now, sealed))
 		item, err := repo.FindByAccessKeyID(ctx, "a")
-		if valid && (err != nil || item.Secret != "test-only") || !valid && (item != nil || err == nil) {
+		if valid && (err != nil || item == nil || item.Secret != "test-only") || !valid && (item != nil || err == nil) {
 			t.Fatal("authentication must require the correct master key")
 		}
 	}
