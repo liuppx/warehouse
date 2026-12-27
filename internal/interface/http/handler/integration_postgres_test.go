@@ -93,7 +93,6 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		}
 	}
 	cfg := config.DefaultConfig()
-	cfg.Integrations.PublicURL = "https://warehouse.example"
 	cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	type app struct {
 		ID, Name, Callback string
@@ -153,6 +152,8 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		} else {
 			req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, browserUser))
 		}
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("X-Forwarded-Host", "warehouse.example")
 		rec := httptest.NewRecorder()
 		middleware.RequestIDMiddleware(fn).ServeHTTP(rec, req)
 		return rec
@@ -194,6 +195,9 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		}
 		// Both applications can reuse the same idempotency key independently.
 		requested := call(h.HandleCreate, "authorizations", client.ID, "same-create-key", create, 201)
+		if requested["authorizationUrl"] != "https://warehouse.example/authorize?requestid="+requested["requestId"].(string) {
+			t.Fatal("authorization URL must use the forwarded browser origin")
+		}
 		if _, err := time.Parse(time.RFC3339, requested["maxExpiresAt"].(string)); err != nil {
 			t.Fatal(err)
 		}

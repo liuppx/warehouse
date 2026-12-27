@@ -16,12 +16,11 @@ func TestIntegrationConfigurationUsesNodeWithoutPerAppSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Identity.NodeURL = "https://node.example/"
-	cfg.Integrations.PublicURL = "https://warehouse.example/"
 	cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	if err := loader.validateIntegrations(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Identity.NodeURL != "https://node.example" || cfg.Integrations.PublicURL != "https://warehouse.example" {
+	if cfg.Identity.NodeURL != "https://node.example" {
 		t.Fatal("origins not normalized")
 	}
 	for _, raw := range []string{"", "https://user@node.example", "http://node.example", "https://node.example/path"} {
@@ -29,11 +28,6 @@ func TestIntegrationConfigurationUsesNodeWithoutPerAppSettings(t *testing.T) {
 		invalid.Identity.NodeURL = raw
 		if loader.validateIntegrations(&invalid) == nil {
 			t.Errorf("accepted node origin %q", raw)
-		}
-		invalid = *cfg
-		invalid.Integrations.PublicURL = raw
-		if loader.validateIntegrations(&invalid) == nil {
-			t.Errorf("accepted public origin %q", raw)
 		}
 	}
 	cfg.Integrations.ExchangeMasterKey = "invalid"
@@ -123,7 +117,7 @@ func TestLoadMasterKeysFromYAMLWithoutEnvironmentOverrides(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.yaml")
 	dataDir := filepath.Join(root, "webdav")
-	configData := []byte("webdav:\n  directory: \"" + dataDir + "\"\nweb3:\n  jwt_secret: \"test-only-jwt-secret-with-at-least-32-chars\"\ns3:\n  credential_master_key: \"" + s3Key + "\"\nidentity:\n  node_url: https://node.example\nintegrations:\n  public_url: https://warehouse.example\n  exchange_master_key: \"" + exchangeKey + "\"\n")
+	configData := []byte("webdav:\n  directory: \"" + dataDir + "\"\nweb3:\n  jwt_secret: \"test-only-jwt-secret-with-at-least-32-chars\"\ns3:\n  credential_master_key: \"" + s3Key + "\"\nidentity:\n  node_url: https://node.example\nintegrations:\n  exchange_master_key: \"" + exchangeKey + "\"\n")
 	if err := os.WriteFile(configPath, configData, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -297,7 +297,6 @@ WAREHOUSE_TEST_DATABASE_URL='postgresql://localhost/warehouse_test?sslmode=disab
 identity:
   node_url: "https://identity.example"
 integrations:
-  public_url: "https://warehouse.example"
   exchange_master_key: "<首次部署时独立生成>"
 ```
 

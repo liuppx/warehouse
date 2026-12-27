@@ -411,24 +411,14 @@ func (h *ShareHandler) writePublicShareError(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *ShareHandler) buildShareURL(r *http.Request, token, fileName string, isDir bool) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if forwarded := r.Header.Get("X-Forwarded-Proto"); forwarded != "" {
-		scheme = forwarded
-	}
-	host := r.Host
-	if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
-		host = forwardedHost
-	}
+	origin := requestOrigin(r)
 	if isDir {
-		return scheme + "://" + host + "/share/" + url.PathEscape(token)
+		return origin + "/share/" + url.PathEscape(token)
 	}
 	if strings.TrimSpace(fileName) == "" {
-		return scheme + "://" + host + "/api/v1/public/share/" + token
+		return origin + "/api/v1/public/share/" + token
 	}
-	return scheme + "://" + host + "/api/v1/public/share/" + token + "/" + url.PathEscape(fileName)
+	return origin + "/api/v1/public/share/" + token + "/" + url.PathEscape(fileName)
 }
 
 const timeLayout = "2006-01-02 15:04:05"

@@ -279,14 +279,12 @@ func (l *Loader) validateIntegrations(config *Config) error {
 	if err != nil || len(key) != 32 {
 		return errors.New("integrations.exchange_master_key must be a base64-encoded 32-byte AES key in config.yaml")
 	}
-	integrations.PublicURL = strings.TrimRight(strings.TrimSpace(integrations.PublicURL), "/")
 	config.Identity.NodeURL = strings.TrimRight(strings.TrimSpace(config.Identity.NodeURL), "/")
-	for field, raw := range map[string]string{"integrations.public_url": integrations.PublicURL, "identity.node_url": config.Identity.NodeURL} {
-		origin, err := url.Parse(raw)
-		if err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" ||
-			(origin.Scheme != "https" && !(origin.Scheme == "http" && (origin.Hostname() == "localhost" || origin.Hostname() == "127.0.0.1"))) {
-			return fmt.Errorf("%s must be an HTTPS origin (HTTP allowed on localhost)", field)
-		}
+	origin, err := url.Parse(config.Identity.NodeURL)
+	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" ||
+		origin.ForceQuery || origin.Fragment != "" || (origin.Scheme != "https" &&
+		!(origin.Scheme == "http" && (origin.Hostname() == "localhost" || origin.Hostname() == "127.0.0.1" || origin.Hostname() == "::1"))) {
+		return errors.New("identity.node_url must be an HTTPS origin (HTTP allowed on localhost)")
 	}
 	return nil
 }

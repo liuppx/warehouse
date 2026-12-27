@@ -214,7 +214,7 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		h.internalError(w, r, "commit integration authorization", err)
 		return
 	}
-	authorizationURL := h.config.Integrations.PublicURL + "/authorize?requestid=" + url.QueryEscape(requestID)
+	authorizationURL := requestOrigin(r) + "/authorize?requestid=" + url.QueryEscape(requestID)
 	h.writeJSON(w, r, http.StatusCreated, map[string]any{"id": authorizationID, "requestId": requestID, "authorizationUrl": authorizationURL,
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339), "maxExpiresAt": accessExpiresAt.UTC().Format(time.RFC3339)})
 }
