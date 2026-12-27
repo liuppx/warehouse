@@ -296,7 +296,7 @@ func (s *RecycleService) Recover(ctx context.Context, u *user.User, hash, newNam
 	}
 	var markerDelta int64
 	if item.IsDir && newName != "" && targetPath != filepath.ToSlash(filepath.Clean(item.Path)) {
-		markerDelta, err = restoreWalletDirectory(u, recyclePath, fullPath, item.Path)
+		markerDelta, err = restoreWalletDirectory(ctx, u, recyclePath, fullPath, item.Path)
 	} else {
 		err = renameRecycleItemNoReplace(recyclePath, fullPath)
 	}
