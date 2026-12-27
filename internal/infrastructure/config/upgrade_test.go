@@ -61,3 +61,23 @@ func TestUpgradeRemovesBothRetiredPublicOrigins(t *testing.T) {
 		t.Fatal("expected both retired origins to be removed")
 	}
 }
+
+func TestUpgradeRejectsAmbiguousYAMLBeforeCopy(t *testing.T) {
+	for _, raw := range []string{
+		"integrations:\n  public_url: https://old.example\n  public_url: https://other.example\n",
+		"integrations:\n  public_url: https://old.example\n---\nserver:\n  port: 6065\n",
+		"integrations:\n  exchange_master_key: invalid\n",
+	} {
+		dir := t.TempDir()
+		source, target := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+		if err := os.WriteFile(source, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if UpgradeConfig(source, "") == nil || UpgradeConfig(source, target) == nil {
+			t.Fatal("invalid configuration accepted")
+		}
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal("invalid configuration was copied")
+		}
+	}
+}

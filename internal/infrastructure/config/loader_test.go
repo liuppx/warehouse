@@ -23,7 +23,7 @@ func TestIntegrationConfigurationUsesNodeWithoutPerAppSettings(t *testing.T) {
 	if cfg.Identity.NodeURL != "https://node.example" {
 		t.Fatal("origins not normalized")
 	}
-	for _, raw := range []string{"", "https://user@node.example", "http://node.example", "https://node.example/path"} {
+	for _, raw := range []string{"", "https://user@node.example", "http://node.example", "https://node.example/path", "https://node.example:99999", "https://node.example#fragment", "https://node.example?query"} {
 		invalid := *cfg
 		invalid.Identity.NodeURL = raw
 		if loader.validateIntegrations(&invalid) == nil {

@@ -127,8 +127,9 @@ identity:
 
 # User-approved asset access for community applications. Uses identity.node_url
 # above to check the published app and its callback. Authorization and share
-# links use the public origin from the reverse proxy's Host and X-Forwarded-Proto
-# headers. The proxy must overwrite these headers. No per-app secrets or list.
+# links use the request origin. Behind a trusted proxy set security.behind_proxy
+# to true and overwrite Host, X-Forwarded-Host and X-Forwarded-Proto at ingress.
+# No per-app secrets or list.
 # Leave the key empty to disable issuing new grants. Keep it stable on all nodes.
 integrations:
   exchange_master_key: "" # generate with: openssl rand -base64 32

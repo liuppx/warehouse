@@ -93,6 +93,7 @@ func TestCommunityAuthorizationPostgres(t *testing.T) {
 		}
 	}
 	cfg := config.DefaultConfig()
+	cfg.Security.BehindProxy = true
 	cfg.Integrations.ExchangeMasterKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	type app struct {
 		ID, Name, Callback string

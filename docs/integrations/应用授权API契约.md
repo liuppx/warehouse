@@ -300,6 +300,8 @@ integrations:
   exchange_master_key: "<首次部署时独立生成>"
 ```
 
+授权页和分享链接使用请求的公开来源。反向代理终止 TLS 时，设置 `security.behind_proxy: true`，只向受信代理开放服务端口。用站点域名覆盖 `Host` 和 `X-Forwarded-Host`，用 `$scheme` 覆盖 `X-Forwarded-Proto`。直连时保留默认值 `false`，应用会忽略这两个转发头。升级前会检查配置，复制时仅从新版本配置移除 `integrations.public_url` 和 `server.public_url`，保留旧版本以便回退。
+
 用 `openssl rand -base64 32` 生成 Warehouse 自己的交换加密密钥。它只保护批准和兑换的重试响应，所有实例使用相同值，升级时保留原值。留空将停用新签发。生产配置文件建议权限 `0600`。不要把密钥写入升级脚本或 Git。
 
 应用授权的请求必填项和认证方式发生变化，统一使用 `/api/v2/public/integrations`，旧的 v1 授权路由不再保留。资产 Tool 和 Node 校验接口仍为 v1。确认反向代理同时转发 `/api/v1/` 和 `/api/v2/`。删除旧 `integrations.clients`，不再维护逐应用 secret 摘要、回调和权限白名单。尚未完成的旧请求需重新发起。旧授权可在「密钥管理 → 应用授权」撤销，名称快照缺失时显示原应用 ID。若旧应用依赖单独的只读上限，升级前须确认用户逐次批准的范围符合自身要求。应用应只请求业务所需的权限。

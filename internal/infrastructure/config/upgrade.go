@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/yeying-community/warehouse/internal/infrastructure/atomicfile"
@@ -38,18 +39,23 @@ func UpgradeConfig(source, target string) error {
 	if targetInfo, err := os.Stat(target); err == nil && os.SameFile(sourceInfo, targetInfo) {
 		return errors.New("source and target configuration must be different")
 	}
-	if err := atomicfile.WriteAll(target, bytes.NewReader(data), sourceInfo.Mode().Perm()); err != nil {
-		return err
-	}
-	return os.Chmod(target, sourceInfo.Mode().Perm())
+	return atomicfile.WriteAll(target, bytes.NewReader(data), sourceInfo.Mode().Perm())
 }
 
 // Remove the retired per-feature public URL. Browser origins now come from the
 // trusted reverse proxy headers. Work on the YAML tree to preserve other values.
 func removePublicURL(data []byte) ([]byte, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("expected a YAML mapping in config.yaml")
+	}
+	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
+		return nil, errors.New("expected a single document in config.yaml")
+	}
+	var values map[string]any
+	if err := doc.Decode(&values); err != nil {
+		return nil, errors.New("invalid or duplicate fields in config.yaml")
 	}
 	root := doc.Content[0]
 	changed := false

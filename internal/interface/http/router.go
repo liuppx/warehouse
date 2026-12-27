@@ -369,6 +369,15 @@ func (r *Router) applyMiddlewares(handler http.Handler) http.Handler {
 		handler = corsMiddleware.Handle(handler)
 	}
 
+	if !r.config.Security.BehindProxy {
+		// Only the configured ingress can supply the external origin.
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			req.Header.Del("X-Forwarded-Host")
+			req.Header.Del("X-Forwarded-Proto")
+			next.ServeHTTP(w, req)
+		})
+	}
 	return handler
 }
 
