@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -174,4 +175,43 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 		}
 	}
 	return release, nil
+}
+
+// ReplicaAuditEntry describes the published version expected on one target.
+// Unavailable users must be counted even if the normal sync query omits them.
+type ReplicaAuditEntry struct {
+	StorageReplicaAssignment
+	Revision string
+}
+
+func (r *PostgresStorageOwnerRepository) ReplicaAuditInventory(ctx context.Context, nodeID string) (map[string]ReplicaAuditEntry, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT u.id, COALESCE(o.node_id, ''), COALESCE(o.epoch, 0), u.directory,
+			COALESCE(o.replica_node_id, ''), COALESCE(r.revision, ''),
+			(o.replica_node_id IS NULL OR o.frozen OR o.directory <> u.directory)
+		FROM users u
+		LEFT JOIN cluster_storage_owners o ON o.owner_user_id = u.id
+		LEFT JOIN cluster_storage_revisions r ON r.owner_user_id = u.id
+		WHERE o.replica_node_id = $1 OR o.replica_node_id IS NULL OR o.frozen OR o.directory <> u.directory`, nodeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	entries := make(map[string]ReplicaAuditEntry)
+	unavailable := 0
+	for rows.Next() {
+		var entry ReplicaAuditEntry
+		var invalid bool
+		if err := rows.Scan(&entry.OwnerID, &entry.NodeID, &entry.Epoch, &entry.Directory, &entry.ReplicaNodeID, &entry.Revision, &invalid); err != nil {
+			return nil, 0, err
+		}
+		if invalid {
+			unavailable++
+			continue
+		}
+		entries[entry.OwnerID] = entry
+	}
+	return entries, unavailable, rows.Err()
 }

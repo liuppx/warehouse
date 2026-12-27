@@ -87,13 +87,19 @@ func runServer(args []string) {
 
 	// 加载配置
 	configFile, _ := flags.GetString("config")
+	checkS3, _ := flags.GetBool("check-s3-credentials")
+	checkReady, _ := flags.GetBool("check-ready")
+	if checkS3 && checkReady {
+		fmt.Fprintln(os.Stderr, "Run --check-ready and --check-s3-credentials separately")
+		os.Exit(2)
+	}
 	cfg, err := loadConfig(configFile, flags)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
 	}
 
-	if checkS3, _ := flags.GetBool("check-s3-credentials"); checkS3 {
+	if checkS3 {
 		if err := checkS3Credentials(cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "S3 credential check failed:", err)
 			os.Exit(1)
@@ -101,7 +107,7 @@ func runServer(args []string) {
 		return
 	}
 
-	if checkReady, _ := flags.GetBool("check-ready"); checkReady {
+	if checkReady {
 		if err := runReadinessCheck(cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "Readiness check failed: %v\n", err)
 			os.Exit(1)
@@ -222,7 +228,13 @@ func loadConfig(configFile string, flags *pflag.FlagSet) (*config.Config, error)
 	}
 
 	loader := config.NewLoader()
-	cfg, err := loader.Load(configFile, flags)
+	load := loader.Load
+	if flags != nil {
+		if check, _ := flags.GetBool("check-s3-credentials"); check {
+			load = loader.LoadReadOnly
+		}
+	}
+	cfg, err := load(configFile, flags)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
@@ -326,8 +338,7 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println("  warehouse --version")
 	fmt.Println()
 	fmt.Println("  # Show HA status")
-	fmt.Println("  warehouse ha init-owners -c config.yaml [--apply]")
-	fmt.Println("  warehouse ha promote-replica -c config.yaml --owner-id ID --source-node ID --epoch N --source-stopped")
+	printHAHelp()
 	fmt.Println()
 	fmt.Println("  # Check quota drift for one user")
 	fmt.Println("  warehouse quota check -c config.yaml --username alice")

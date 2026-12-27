@@ -29,7 +29,17 @@ func NewLoader() *Loader {
 
 // Load 加载配置
 func (l *Loader) Load(configFile string, flags *pflag.FlagSet) (*Config, error) {
-	config := l.defaultConfig
+	return l.load(configFile, flags, false)
+}
+
+// LoadReadOnly applies the same settings as the server but never creates a missing storage mount.
+func (l *Loader) LoadReadOnly(configFile string, flags *pflag.FlagSet) (*Config, error) {
+	return l.load(configFile, flags, true)
+}
+
+func (l *Loader) load(configFile string, flags *pflag.FlagSet, readOnly bool) (*Config, error) {
+	defaults := *l.defaultConfig
+	config := &defaults
 
 	// 1. 从文件加载
 	if configFile != "" {
@@ -45,6 +55,9 @@ func (l *Loader) Load(configFile string, flags *pflag.FlagSet) (*Config, error) 
 
 	// 3. 从环境变量覆盖
 	l.overrideFromEnv(config)
+	if readOnly {
+		config.WebDAV.AutoCreateDirectory = false
+	}
 
 	// 4. 验证配置
 	if err := l.validate(config); err != nil {
