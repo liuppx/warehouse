@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/domain/share"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
@@ -85,6 +88,62 @@ func TestHandleAccessRedirectsDirectoryShareToGuestPage(t *testing.T) {
 	handler.HandleAccess(response, request)
 	if response.Code != 302 || response.Header().Get("Location") != "/share/token" {
 		t.Fatalf("directory share redirect status=%d location=%q", response.Code, response.Header().Get("Location"))
+	}
+}
+
+func TestDirectoryLinkPreservesRelativePath(t *testing.T) {
+	handler, root, _ := newPublicDirectoryHandler(t)
+	dir := "nested/文档 + #&%"
+	if err := os.Mkdir(filepath.Join(root, "shared", dir), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "shared", dir, "notes.txt"), []byte("notes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	query := url.Values{"path": {dir}}.Encode()
+	redirect := httptest.NewRecorder()
+	handler.HandleAccess(redirect, httptest.NewRequest("GET", "/api/v1/public/share/token?"+query+"&ignored=1", nil))
+	if redirect.Code != 302 || redirect.Header().Get("Location") != "/share/token?"+query {
+		t.Fatalf("unexpected directory redirect %d %q", redirect.Code, redirect.Header().Get("Location"))
+	}
+	response := httptest.NewRecorder()
+	handler.HandleDirectoryAccess(response, httptest.NewRequest("GET", "/api/v1/public/share/directory/token/entries?"+query, nil))
+	var result struct {
+		Path    string                     `json:"path"`
+		Entries []service.PublicShareEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || result.Path != dir || len(result.Entries) != 1 || result.Entries[0].Path != dir+"/notes.txt" {
+		t.Fatalf("unexpected nested listing %d %+v", response.Code, result)
+	}
+}
+
+func TestShareListDistinguishesReceivedFilesFromOwnedAssets(t *testing.T) {
+	handler, _, item := newPublicDirectoryHandler(t)
+	list := func(creator string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/public/share/list", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, &user.User{ID: creator}))
+		response := httptest.NewRecorder()
+		handler.HandleList(response, req)
+		var result struct{ Items []map[string]any }
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != 200 || len(result.Items) != 1 {
+			t.Fatalf("unexpected share list %d %v", response.Code, err)
+		}
+		return result.Items[0]
+	}
+	if _, found := list("owner")["receivedSource"]; found {
+		t.Fatal("owned directory was marked as received")
+	}
+	item.IsDir, item.CreatorUserID, item.SourceResourceID = false, "recipient", "source-id"
+	if src, ok := list("recipient")["receivedSource"].(map[string]any); !ok || src["resourceId"] != "source-id" {
+		t.Fatalf("missing received resource reference: %v", src)
+	}
+	item.SourceResourceID, item.SourceShareID = "", "old-share"
+	if src, ok := list("recipient")["receivedSource"].(map[string]any); !ok || len(src) != 0 {
+		t.Fatalf("legacy link must remain distinguishable without a resource ID: %v", src)
 	}
 }
 

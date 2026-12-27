@@ -25,7 +25,7 @@ import {
 } from '@/utils/encryptedDirectory'
 import { parsePropfindResponse } from '@/utils/webdav'
 import { copyText } from '@/utils/clipboard'
-import { buildPublicShareURL } from '@/utils/publicShare'
+import { buildPublicShareURL, receivedFileDirectory, shareAssetDirectory } from '@/utils/publicShare'
 import { shortenAddress } from '@/utils/address'
 import { showInfo, showSuccess } from '@/utils/toast'
 import { useGroupStore } from '@/stores/groupStore'
@@ -46,6 +46,7 @@ const DAV_PREFIX = normalizeDavPrefix((import.meta as any)?.env?.VITE_WEBDAV_PRE
 // 状态
 const loading = ref(false)
 const fileList = ref<FileItem[]>([])
+let fileRequestSeq = 0
 const currentPath = ref('/')
 const quota = ref({ quota: 0, used: 0, available: 0, percentage: 0, unlimited: true })
 const userInfo = ref<{
@@ -90,6 +91,7 @@ const recycleTotal = ref(0)
 const showShare = ref(false)
 const shareList = ref<ShareItem[]>([])
 const shareLoading = ref(false)
+let shareLocationRequest = 0
 const shareTab = ref<'link' | 'direct'>('link')
 const directShareList = ref<DirectShareItem[]>([])
 const directShareLoading = ref(false)
@@ -2108,6 +2110,7 @@ function handleIdentityMessage(event: MessageEvent) {
 
 // 获取文件列表 (WebDAV PROPFIND)
 async function fetchFiles(path: string = '/') {
+  const requestSeq = ++fileRequestSeq
   loading.value = true
   const apiPath = buildDavPath(path)
   console.log('fetchFiles:', path, '→', apiPath)
@@ -2129,14 +2132,11 @@ async function fetchFiles(path: string = '/') {
     }
 
     const text = await response.text()
+    if (requestSeq !== fileRequestSeq) return
     console.log('PROPFIND response text length:', text.length)
 
-    // 先更新 currentPath，再解析
-    currentPath.value = path
-    localStorage.setItem(FILE_PATH_STORAGE_KEY, currentPath.value)
-    rememberAssetSpacePath(currentPath.value)
-    const parsedItems = parsePropfindResponse(text, currentPath.value, DAV_PREFIX)
-    const currentDirRoot = normalizeEncryptedRootPath(currentPath.value)
+    const parsedItems = parsePropfindResponse(text, path, DAV_PREFIX)
+    const currentDirRoot = normalizeEncryptedRootPath(path)
     const hasEncryptionMarker = parsedItems.some(item => isEncryptedDirectoryMetadataFileName(item.name))
     if (hasEncryptionMarker) {
       registerEncryptedDirectoryRoot(currentDirRoot)
@@ -2145,6 +2145,10 @@ async function fetchFiles(path: string = '/') {
     const encryptedRoot = hasEncryptionMarker
       ? currentDirRoot
       : (await discoverEncryptedRootForPath(getEncryptedDirectoryParentPath(currentDirRoot)))
+    if (requestSeq !== fileRequestSeq) return
+    currentPath.value = path
+    localStorage.setItem(FILE_PATH_STORAGE_KEY, path)
+    rememberAssetSpacePath(path)
     fileList.value = parsedItems
       .filter(item => !isEncryptedDirectoryMetadataFileName(item.name))
       .map(item => {
@@ -2157,9 +2161,11 @@ async function fetchFiles(path: string = '/') {
       })
     console.log('parsed items:', fileList.value)
   } catch (error) {
+    if (requestSeq !== fileRequestSeq) return
     console.error('获取文件列表失败:', error)
+    if (isFileView.value) showError('无法打开目录，请检查路径和访问权限')
   } finally {
-    loading.value = false
+    if (requestSeq === fileRequestSeq) loading.value = false
   }
 }
 
@@ -2760,9 +2766,8 @@ function openDirectShareDetail(item: DirectShareItem) {
 // Owner-managed direct shares live in the owner's asset tree. Open that
 // directory in the regular file view so parent navigation stays consistent.
 function enterDirectShareRoot(item: DirectShareItem) {
-  if (!item.isDir) return
-  detailDrawerVisible.value = false
-  enterFiles(normalizeDirectoryPath(item.path))
+  if (!item.isDir || !isDirectShareOwner(item)) return
+  openOwnedShareLocation(item)
 }
 
 function downloadDirectShareRoot(_item: DirectShareItem) {
@@ -3008,10 +3013,8 @@ function handleRowClick(row: FileItem | RecycleItem | ShareItem | DirectShareIte
       openShareDetail('share', row as ShareItem)
     } else {
       const item = row as DirectShareItem
-      if (item.isDir) {
-        // Owner-side directory browsing remains on its legacy route until its
-        // separate state is migrated; do not send it into received resources.
-        openDirectShareDetail(item)
+      if (item.isDir && isDirectShareOwner(item)) {
+        enterDirectShareRoot(item)
       } else {
         openDirectShareDetail(item)
       }
@@ -5125,7 +5128,7 @@ function switchShareTab(type: 'link' | 'direct') {
 }
 
 // 进入共享的目录
-function enterSharedRoot(item: ReceivedSharedResource) {
+function enterSharedRoot(item: ReceivedSharedResource, path = '/') {
   if (!item.isDir) return
   detailDrawerVisible.value = false
   showSharedWithMe.value = true
@@ -5135,11 +5138,11 @@ function enterSharedRoot(item: ReceivedSharedResource) {
   showGroupView.value = false
   showHelp.value = false
   sharedActive.value = item
-  sharedPath.value = '/'
+  sharedPath.value = path
   sharedEntries.value = []
   persistView('sharedWithMe')
   persistSharedState()
-  fetchSharedEntries('/')
+  fetchSharedEntries(path)
 }
 
 
@@ -5147,7 +5150,7 @@ function backToSharedList() {
   enterSharedWithMeList()
 }
 
-function enterSharedWithMeList() {
+function enterSharedWithMeList(items?: ReceivedSharedResource[]) {
   detailDrawerVisible.value = false
   showSharedWithMe.value = true
   showShare.value = false
@@ -5161,7 +5164,8 @@ function enterSharedWithMeList() {
   sharedEntriesRequestSeq += 1
   persistView('sharedWithMe')
   clearSharedState()
-  fetchSharedWithMe()
+  if (items) sharedWithMeList.value = items
+  else fetchSharedWithMe()
 }
 
 // Side navigation must restore the last received-resource context rather than
@@ -5376,15 +5380,46 @@ function handleUploadTaskOpenEvent(event: Event) {
   openUploadTaskLocation(task)
 }
 
-function openShareLocation(item: ShareItem) {
-  const rawPath = stripUrlToPath(String(item.path || '').trim())
-  if (!rawPath) return
-  const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
-  const compactPath = normalizedPath.replace(/\/{2,}/g, '/')
-  const parentPath = compactPath.includes('/')
-    ? normalizeDirectoryPath(compactPath.replace(/\/[^/]+\/?$/, '') || '/')
-    : '/'
-  enterFiles(parentPath)
+function openOwnedShareLocation(item: ShareItem | DirectShareItem) {
+  if (!item.path) return
+  fileSearch.value = ''
+  enterFiles(shareAssetDirectory(normalizeSharePath(item.path), item.isDir))
+}
+
+async function openShareLocation(item: ShareItem) {
+  const request = ++shareLocationRequest
+  if (!item.receivedSource) {
+    openOwnedShareLocation(item)
+    return
+  }
+  const id = item.receivedSource.resourceId
+  if (!id) {
+    showInfo('此历史链接缺少来源信息，请在「收到的分享」中查找')
+    return
+  }
+  try {
+    const { items } = await directShareApi.listReceived()
+    if (request !== shareLocationRequest || !showShare.value || shareTab.value !== 'link') return
+    const source = items.find(entry => entry.resourceId === id)
+    if (!source || !source.permissions.includes('read')) {
+      showError('原分享已失效或没有读取权限')
+      return
+    }
+    sharedSearch.value = ''
+    if (!source.isDir) {
+      enterSharedWithMeList(items)
+      openShareDetail('receivedShare', source)
+      return
+    }
+    const path = receivedFileDirectory(item.path, source.path)
+    if (path === null) {
+      showError('文件位置已变化，请刷新分享列表后重试')
+      return
+    }
+    enterSharedRoot(source, path)
+  } catch {
+    if (request === shareLocationRequest && showShare.value) showError('无法获取原分享，请稍后重试')
+  }
 }
 
 function openCreateFolderDialog(mode: 'file' | 'shared') {
@@ -5780,6 +5815,7 @@ function handleMobileAction(command: string) {
 
 
 function persistView(view: ViewKey) {
+  shareLocationRequest++
   localStorage.setItem(VIEW_STORAGE_KEY, view)
   window.dispatchEvent(new CustomEvent('warehouse:view-changed', { detail: { view } }))
 }
@@ -6026,6 +6062,8 @@ function handleExternalNavigate(event: Event) {
 function handleAuthChanged(): void {
   loggedIn.value = isLoggedIn()
   if (!loggedIn.value) {
+    fileRequestSeq++
+    shareLocationRequest++
     loading.value = false
     fileList.value = []
     selectedFileRows.value = []

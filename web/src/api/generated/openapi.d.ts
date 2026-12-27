@@ -2374,6 +2374,11 @@ export interface components {
             token: string;
             name: string;
             path: string;
+            /** @description 分享列表中，仅从收到的分享派生的链接带此字段。历史链接可能没有资源 ID。 */
+            receivedSource?: {
+                /** @description 收到的分享资源 ID，用于在当前用户有权访问的共享资源中定位文件。 */
+                resourceId?: string;
+            };
             isDir: boolean;
             /** @enum {string} */
             mode: "download" | "preview";

@@ -1,6 +1,6 @@
 export const routes = [
   {
-    path: '/share/:token',
+    path: '/share/:token/:subpath*',
     name: 'public-share',
     component: () => import('@/views/share/PublicDirectoryShare.vue')
   },

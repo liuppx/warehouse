@@ -3021,6 +3021,11 @@ components:
         token: {type: string}
         name: {type: string}
         path: {type: string}
+        receivedSource:
+          type: object
+          description: 分享列表中，仅从收到的分享派生的链接带此字段。历史链接可能没有资源 ID。
+          properties:
+            resourceId: {type: string, description: 收到的分享资源 ID，用于在当前用户有权访问的共享资源中定位文件。}
         isDir: {type: boolean}
         mode: {type: string, enum: [download, preview]}
         url: {type: string, format: uri}

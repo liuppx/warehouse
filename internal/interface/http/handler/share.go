@@ -164,17 +164,23 @@ func (h *ShareHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A re-shared file lives in the original owner's tree. Legacy links may
+	// have no resource ID, but must still be distinguished from owned files.
+	type receivedSource struct {
+		ResourceID string `json:"resourceId,omitempty"`
+	}
 	type itemResp struct {
-		Token         string `json:"token"`
-		Name          string `json:"name"`
-		Path          string `json:"path"`
-		Mode          string `json:"mode"`
-		URL           string `json:"url"`
-		ViewCount     int64  `json:"viewCount"`
-		DownloadCount int64  `json:"downloadCount"`
-		ExpiresAt     string `json:"expiresAt,omitempty"`
-		CreatedAt     string `json:"createdAt"`
-		IsDir         bool   `json:"isDir"`
+		Token          string          `json:"token"`
+		Name           string          `json:"name"`
+		Path           string          `json:"path"`
+		Mode           string          `json:"mode"`
+		URL            string          `json:"url"`
+		ViewCount      int64           `json:"viewCount"`
+		DownloadCount  int64           `json:"downloadCount"`
+		ExpiresAt      string          `json:"expiresAt,omitempty"`
+		CreatedAt      string          `json:"createdAt"`
+		IsDir          bool            `json:"isDir"`
+		ReceivedSource *receivedSource `json:"receivedSource,omitempty"`
 	}
 
 	resp := struct {
@@ -194,6 +200,9 @@ func (h *ShareHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 			ViewCount:     item.ViewCount,
 			DownloadCount: item.DownloadCount,
 			CreatedAt:     item.CreatedAt.Format(timeLayout),
+		}
+		if item.UserID != u.ID || item.SourceResourceID != "" || item.SourceShareID != "" {
+			rsp.ReceivedSource = &receivedSource{ResourceID: item.SourceResourceID}
 		}
 		if item.ExpiresAt != nil {
 			rsp.ExpiresAt = item.ExpiresAt.Format(timeLayout)
@@ -282,7 +291,11 @@ func (h *ShareHandler) HandleAccess(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		http.Redirect(w, r, "/share/"+url.PathEscape(token), http.StatusFound)
+		location := "/share/" + url.PathEscape(token)
+		if paths := r.URL.Query()["path"]; len(paths) > 0 {
+			location += "?" + url.Values{"path": paths}.Encode()
+		}
+		http.Redirect(w, r, location, http.StatusFound)
 		return
 	}
 	item, file, info, err := h.shareService.Resolve(r.Context(), token)
