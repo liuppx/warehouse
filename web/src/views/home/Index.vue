@@ -20,6 +20,7 @@ import {
   isEncryptedDirectoryMetadataFileName,
   normalizeEncryptedDirectoryPasswordSource,
   removeEncryptedRootsForDeletedPath,
+  restoredDirectoryRoot,
   resolveEncryptedRoot,
   setEncryptedDirectoryPassword
 } from '@/utils/encryptedDirectory'
@@ -1230,7 +1231,8 @@ async function fetchEncryptedDirectoryMetadata(rootPath: string): Promise<Encryp
       'Accept': 'application/json'
     }
   })
-  if (!response.ok) return null
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`读取加密目录元数据失败 (HTTP ${response.status})`)
 
   try {
     const metadata = normalizeEncryptedDirectoryMetadata(await response.json())
@@ -1241,6 +1243,12 @@ async function fetchEncryptedDirectoryMetadata(rootPath: string): Promise<Encryp
     registerEncryptedDirectoryRoot(normalizedRoot)
     return null
   }
+}
+
+function preloadEncryptedDirectoryMetadata(rootPath: string) {
+  void fetchEncryptedDirectoryMetadata(rootPath).catch(error => {
+    console.warn('读取加密目录元数据失败', error)
+  })
 }
 
 async function loadCipherSuiteOptions(): Promise<void> {
@@ -1427,7 +1435,7 @@ async function discoverEncryptedRootForPath(path: string): Promise<string | null
     const items = parsePropfindResponse(xml, davPath, DAV_PREFIX)
     if (items.some(item => isEncryptedDirectoryMetadataFileName(item.name))) {
       registerEncryptedDirectoryRoot(candidate)
-      void fetchEncryptedDirectoryMetadata(candidate)
+      preloadEncryptedDirectoryMetadata(candidate)
       return normalizeEncryptedRootPath(candidate)
     }
   }
@@ -2140,7 +2148,7 @@ async function fetchFiles(path: string = '/') {
     const hasEncryptionMarker = parsedItems.some(item => isEncryptedDirectoryMetadataFileName(item.name))
     if (hasEncryptionMarker) {
       registerEncryptedDirectoryRoot(currentDirRoot)
-      void fetchEncryptedDirectoryMetadata(currentDirRoot)
+      preloadEncryptedDirectoryMetadata(currentDirRoot)
     }
     const encryptedRoot = hasEncryptionMarker
       ? currentDirRoot
@@ -4955,6 +4963,7 @@ function syncViewportMode() {
 // 恢复文件
 async function recoverFile(item: RecycleItem) {
   if (!(await confirmAction(`确定恢复 ${item.name} 吗？`, '恢复项目'))) return
+  let restoredName = ''
   try {
     await recycleApi.recover(item.hash)
   } catch (error) {
@@ -4984,6 +4993,7 @@ async function recoverFile(item: RecycleItem) {
 
       try {
         await recycleApi.recover(item.hash, newName)
+        restoredName = newName
         break
       } catch (retryError) {
         if (String(retryError).includes('recycle target already exists')) {
@@ -4993,6 +5003,18 @@ async function recoverFile(item: RecycleItem) {
         showError(`恢复失败: ${String(retryError)}`)
         return
       }
+    }
+  }
+  if (item.isDir) {
+    // Only inspect the successful destination. A same-named replacement at
+    // the original path belongs to a different directory.
+    const root = restoredDirectoryRoot(item.path, restoredName)
+    unregisterExactEncryptedDirectoryRoot(root)
+    try {
+      await fetchEncryptedDirectoryMetadata(root)
+    } catch (error) {
+      console.warn('恢复后无法读取加密目录元数据', error)
+      showInfo('目录已恢复，请进入目录确认加密状态')
     }
   }
   showSuccess('恢复成功')
@@ -6022,10 +6044,18 @@ onMounted(() => {
 onMounted(() => {
   if (loggedIn.value) {
     fetchQuota()
-    fetchUserInfo()
+    const userInfoReady = fetchUserInfo()
     void (async () => {
       await fetchAssetSpaces()
-      await restoreView()
+      // Restoring adminUsers before its capability arrives would persist
+      // the account fallback and lose the user's selected view.
+      if (
+        localStorage.getItem(VIEW_STORAGE_KEY) === 'quotaManage' &&
+        localStorage.getItem(MANAGEMENT_SECTION_STORAGE_KEY) === 'adminUsers'
+      ) {
+        await userInfoReady
+      }
+      if (loggedIn.value) await restoreView()
     })()
   }
 })

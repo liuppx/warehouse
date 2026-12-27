@@ -27,6 +27,11 @@ export function normalizeDirectoryRoot(path: string): string {
   return normalizePath(path)
 }
 
+export function restoredDirectoryRoot(originalPath: string, newName: string): string {
+  const path = normalizeDirectoryRoot(originalPath)
+  return newName ? path.slice(0, path.lastIndexOf('/') + 1) + newName : path
+}
+
 export const DEFAULT_ENCRYPTED_DIRECTORY_CIPHER_SUITE = 'aes-256-gcm'
 export const DEFAULT_ENCRYPTED_DIRECTORY_PASSWORD_SOURCE: EncryptedDirectoryPasswordSource = 'wallet'
 

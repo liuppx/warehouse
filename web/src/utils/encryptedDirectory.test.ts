@@ -10,6 +10,7 @@ import {
   normalizeDirectoryPath,
   normalizeDirectoryRoot,
   removeEncryptedRootsForDeletedPath,
+  restoredDirectoryRoot,
   resolveEncryptedRoot,
   setEncryptedDirectoryPassword
 } from '@/utils/encryptedDirectory'
@@ -59,6 +60,12 @@ describe('encryptedDirectory helpers', () => {
     expect(normalizeDirectoryRoot('docs')).toBe('/docs')
     expect(normalizeDirectoryRoot('/docs//nested///')).toBe('/docs/nested')
     expect(normalizeDirectoryRoot('/')).toBe('/')
+  })
+
+  it('locates the restored marker under the successful name in the original parent', () => {
+    expect(restoredDirectoryRoot('personal/旧目录/', '')).toBe('/personal/旧目录')
+    expect(restoredDirectoryRoot('/personal/a/旧目录/', '恢复 #1')).toBe('/personal/a/恢复 #1')
+    expect(restoredDirectoryRoot('/archive', 'restored')).toBe('/restored')
   })
 
   it('builds encrypted metadata and metadata file path', () => {
