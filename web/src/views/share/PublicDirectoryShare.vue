@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Download, Document, Folder, Refresh } from '@element-plus/icons-vue'
 import { shareApi, type ShareMode } from '@/api'
+import { publicDirectoryPath } from '@/utils/publicShare'
 
 interface ShareEntry {
   name: string
@@ -13,63 +14,68 @@ interface ShareEntry {
 }
 
 const route = useRoute()
+const router = useRouter()
 const token = computed(() => String(route.params.token || ''))
 const rootName = ref('共享目录')
 const shareMode = ref<ShareMode>('download')
-const currentPath = ref('')
+const currentPath = computed(() => publicDirectoryPath(route.query.path, route.params.subpath))
 const entries = ref<ShareEntry[]>([])
-const offset = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
 const error = ref(false)
+let requestSeq = 0
 
 const breadcrumbs = computed(() => {
-  const parts = currentPath.value.split('/').filter(Boolean)
+  const parts = currentPath.value?.split('/').filter(Boolean) || []
   return [
     { label: rootName.value, path: '' },
     ...parts.map((part, index) => ({ label: part, path: parts.slice(0, index + 1).join('/') }))
   ]
 })
 
-async function loadDirectory(path = '', append = false): Promise<void> {
-  if (!token.value) {
+async function loadDirectory(append = false): Promise<void> {
+  const request = ++requestSeq
+  const path = currentPath.value
+  if (!append) {
+    entries.value = []
+    hasMore.value = false
+  }
+  if (!token.value || path === null) {
+    loading.value = false
     error.value = true
     return
   }
   loading.value = true
   error.value = false
   try {
-    const nextOffset = append ? offset.value : 0
-    const response = await shareApi.publicDirectoryEntries(token.value, path, nextOffset)
+    const response = await shareApi.publicDirectoryEntries(token.value, path, entries.value.length)
+    if (request !== requestSeq) return
     rootName.value = response.name || '共享目录'
     shareMode.value = response.mode === 'preview' ? 'preview' : 'download'
-    currentPath.value = response.path
     entries.value = append ? [...entries.value, ...response.entries] : response.entries
-    offset.value = entries.value.length
     hasMore.value = response.hasMore
   } catch {
+    if (request !== requestSeq) return
     error.value = true
     entries.value = []
     hasMore.value = false
   } finally {
-    loading.value = false
+    if (request === requestSeq) loading.value = false
   }
 }
 
-function openEntry(entry: ShareEntry): void {
-  if (entry.isDir) {
-    void loadDirectory(entry.path)
+function directoryLink(path: string) {
+  return {
+    name: 'public-share',
+    params: { token: token.value, subpath: [] },
+    query: { ...route.query, path: path || undefined },
+    hash: route.hash
   }
-}
-
-function navigateTo(path: string): void {
-  void loadDirectory(path)
 }
 
 function goBack(): void {
-  const parts = currentPath.value.split('/').filter(Boolean)
-  parts.pop()
-  void loadDirectory(parts.join('/'))
+  const parent = breadcrumbs.value[breadcrumbs.value.length - 2]
+  if (parent) void router.push(directoryLink(parent.path))
 }
 
 function formatSize(size: number): string {
@@ -90,11 +96,13 @@ function formatModified(value: string): string {
   return new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' }).format(date)
 }
 
-watch(token, value => {
-  if (value) void loadDirectory('')
-})
-
-onMounted(() => void loadDirectory(''))
+watch([token, currentPath], ([nextToken], [previousToken]) => {
+  if (previousToken !== nextToken) {
+    rootName.value = '共享目录'
+    shareMode.value = 'download'
+  }
+  void loadDirectory()
+}, { immediate: true })
 </script>
 
 <template>
@@ -112,6 +120,7 @@ onMounted(() => void loadDirectory(''))
         <div class="status-mark">!</div>
         <h1>这个分享暂时无法访问</h1>
         <p>链接可能已过期、已撤销，或目录已不可用。</p>
+        <RouterLink v-if="currentPath !== ''" :to="directoryLink('')">返回分享根目录</RouterLink>
       </div>
 
       <template v-else>
@@ -135,14 +144,13 @@ onMounted(() => void loadDirectory(''))
             <el-icon><ArrowLeft /></el-icon>
           </button>
           <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
-            <button
+            <RouterLink
               v-if="index < breadcrumbs.length - 1"
               class="crumb-link"
-              type="button"
-              @click="navigateTo(crumb.path)"
+              :to="directoryLink(crumb.path)"
             >
               {{ crumb.label }}
-            </button>
+            </RouterLink>
             <span v-else class="crumb-current" aria-current="location">{{ crumb.label }}</span>
             <span v-if="index < breadcrumbs.length - 1" class="crumb-separator" aria-hidden="true">/</span>
           </template>
@@ -158,15 +166,14 @@ onMounted(() => void loadDirectory(''))
           <div v-else-if="!entries.length" class="list-state empty-state">此目录为空</div>
           <ul v-else class="entry-list">
             <li v-for="entry in entries" :key="entry.path" class="entry-row">
-              <button
+              <RouterLink
                 v-if="entry.isDir"
                 class="entry-main entry-open"
-                type="button"
-                @click="openEntry(entry)"
+                :to="directoryLink(entry.path)"
               >
                 <span class="entry-icon folder-icon"><el-icon><Folder /></el-icon></span>
                 <span class="entry-name">{{ entry.name }}</span>
-              </button>
+              </RouterLink>
               <a
                 v-else-if="shareMode === 'preview'"
                 class="entry-main file-open"
@@ -194,13 +201,13 @@ onMounted(() => void loadDirectory(''))
                 <el-icon><Download /></el-icon>
                 <span>下载</span>
               </a>
-              <button v-else class="open-hint" type="button" :aria-label="`打开 ${entry.name}`" @click="openEntry(entry)">
+              <RouterLink v-else class="open-hint" :aria-label="`打开 ${entry.name}`" :to="directoryLink(entry.path)">
                 <el-icon><ArrowLeft /></el-icon>
-              </button>
+              </RouterLink>
             </li>
           </ul>
 
-          <button v-if="hasMore" class="load-more" type="button" :disabled="loading" @click="loadDirectory(currentPath, true)">
+          <button v-if="hasMore" class="load-more" type="button" :disabled="loading" @click="loadDirectory(true)">
             <el-icon><Refresh /></el-icon>
             {{ loading ? '正在读取…' : '继续加载' }}
           </button>
@@ -290,6 +297,7 @@ onMounted(() => void loadDirectory(''))
 }
 
 .crumb-link, .back-button, .open-hint {
+  text-decoration: none;
   border: 0;
   padding: 0;
   color: var(--share-blue);
@@ -327,7 +335,7 @@ onMounted(() => void loadDirectory(''))
 .entry-row:hover { background: #f8faff; }
 .entry-main { min-width: 0; display: flex; align-items: center; gap: 12px; }
 .entry-open { width: 100%; border: 0; padding: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
-.file-open { color: inherit; text-decoration: none; }
+.entry-open, .file-open { color: inherit; text-decoration: none; }
 .entry-icon { display: grid; place-items: center; flex: 0 0 auto; width: 30px; height: 30px; border-radius: 8px; font-size: 17px; }
 .folder-icon { color: #bd8a2b; background: #fff5d9; }
 .file-icon { color: #6683a8; background: #eef3fa; }
@@ -347,6 +355,7 @@ onMounted(() => void loadDirectory(''))
 .status-mark { width: 46px; height: 46px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; color: #a66233; background: #fff0e5; font-size: 22px; font-weight: 700; }
 .status-panel h1 { margin-bottom: 9px; font-size: 21px; font-weight: 650; }
 .status-panel p { color: var(--share-muted); font-size: 14px; }
+.status-panel a { display: inline-block; margin-top: 16px; color: var(--share-blue); }
 
 @media (max-width: 620px) {
   .share-header { height: 58px; padding: 0 18px; }

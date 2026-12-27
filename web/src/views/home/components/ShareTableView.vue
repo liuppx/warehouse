@@ -74,7 +74,16 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
       <template #default="{ row }">
         <div class="file-name">
           <span class="iconfont" :class="row.isDir ? 'icon-wenjianjia' : 'icon-wenjian1'"></span>
-          <span class="name" :title="row.name">{{ row.name }}</span>
+          <RouterLink
+            v-if="row.isDir"
+            class="name directory-link"
+            :to="{ name: 'public-share', params: { token: row.token } }"
+            :title="`浏览分享目录 ${row.name}`"
+            target="_blank"
+            rel="noopener noreferrer"
+            @click.stop
+          >{{ row.name }}</RouterLink>
+          <span v-else class="name" :title="row.name">{{ row.name }}</span>
         </div>
       </template>
     </el-table-column>
@@ -102,7 +111,7 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
       <template #default="{ row }">
         <div class="actions" @click.stop>
           <el-tooltip content="打开所在资产" placement="top">
-            <el-button type="primary" link :icon="FolderOpened" @click="openShareLocation(row)" />
+            <el-button type="primary" link :icon="FolderOpened" aria-label="打开所在资产" @click="openShareLocation(row)" />
           </el-tooltip>
           <el-dropdown @command="handleLinkCommand(row, $event)">
             <el-button type="primary" link :icon="MoreFilled" />
@@ -191,7 +200,16 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
         <div class="card-header">
           <div class="file-name">
             <span class="iconfont" :class="row.isDir ? 'icon-wenjianjia' : 'icon-wenjian1'"></span>
-            <span class="name" :title="row.name">{{ row.name }}</span>
+            <RouterLink
+              v-if="row.isDir"
+              class="name directory-link"
+              :to="{ name: 'public-share', params: { token: row.token } }"
+              :title="`浏览分享目录 ${row.name}`"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click.stop
+            >{{ row.name }}</RouterLink>
+            <span v-else class="name" :title="row.name">{{ row.name }}</span>
           </div>
         </div>
         <div class="card-footer" @click.stop>
@@ -205,7 +223,7 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
             </span>
           </div>
           <div class="card-actions card-actions-inline">
-            <el-button size="small" circle type="primary" :icon="FolderOpened" @click="openShareLocation(row)" />
+            <el-button size="small" circle type="primary" :icon="FolderOpened" aria-label="打开所在资产" @click="openShareLocation(row)" />
             <el-button size="small" circle :icon="DocumentCopy" @click="copyShareLink(row)" />
             <el-button size="small" circle type="danger" :icon="Delete" @click="revokeShare(row)" />
           </div>
@@ -252,3 +270,7 @@ function handleDirectCommand(row: DirectShareItem, command: string | number) {
 </template>
 
 <style scoped src="./homeShared.scss"></style>
+<style scoped>
+.directory-link { color: var(--el-color-primary); text-decoration: none; }
+.directory-link:hover, .directory-link:focus-visible { text-decoration: underline; }
+</style>

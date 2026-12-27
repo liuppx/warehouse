@@ -1,13 +1,12 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig } from 'vite'
 import { fileURLToPath } from 'url'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(({ mode }) => {
   const isProd = mode === 'production'
-  const { VITE_ENV_BASE_API } = loadEnv(mode, process.cwd());
   return {
     plugins: [vue(), AutoImport({
       resolvers: [ElementPlusResolver({ importStyle: 'css' })],
@@ -54,8 +53,8 @@ export default defineConfig(({ command, mode }) => {
     // esbuild: {
     //   drop: command === 'build' ? ["console"] : [],
     // },
-    // base: command === 'serve' ? '' : "/" + VITE_ENV_BASE_URL + "/",
-    base: command === 'serve' ? '' : "./",
+    // A direct visit to /share/:token must load assets from /static/, not /share/static/.
+    base: '/',
     server: {
       port: 5125,
       proxy: {
