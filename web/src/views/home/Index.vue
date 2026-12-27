@@ -49,6 +49,8 @@ const loading = ref(false)
 const fileList = ref<FileItem[]>([])
 let fileRequestSeq = 0
 const currentPath = ref('/')
+// "/" is a placeholder until the first directory listing succeeds.
+const fileTargetReady = ref(false)
 const quota = ref({ quota: 0, used: 0, available: 0, percentage: 0, unlimited: true })
 const userInfo = ref<{
   username: string
@@ -369,7 +371,7 @@ const isFileView = computed(() => !showRecycle.value && !showShare.value && !sho
 const canUpload = computed(() => {
   if (!isFileView.value && !showSharedWithMe.value) return false
   if (showSharedWithMe.value) return isSharedBrowse.value && sharedCanCreate.value
-  return true
+  return fileTargetReady.value
 })
 const isSharedBrowse = computed(() => showSharedWithMe.value && !!sharedActive.value)
 const sharedPermissions = computed(() => sharedActive.value?.permissions || [])
@@ -468,9 +470,9 @@ const mobileActionGroups = computed<MobileActionGroup[]>(() => {
     {
       title: '上传与新建',
       items: [
-        { command: 'createFolder', label: '新建文件夹' },
-        { command: 'uploadFile', label: '上传文件' },
-        { command: 'uploadDir', label: '上传目录' }
+        { command: 'createFolder', label: '新建文件夹', disabled: !canUpload.value },
+        { command: 'uploadFile', label: '上传文件', disabled: !canUpload.value },
+        { command: 'uploadDir', label: '上传目录', disabled: !canUpload.value }
       ]
     },
     {
@@ -2119,6 +2121,9 @@ function handleIdentityMessage(event: MessageEvent) {
 // 获取文件列表 (WebDAV PROPFIND)
 async function fetchFiles(path: string = '/') {
   const requestSeq = ++fileRequestSeq
+  if (normalizeDirectoryPath(path) !== normalizeDirectoryPath(currentPath.value)) {
+    fileTargetReady.value = false
+  }
   loading.value = true
   const apiPath = buildDavPath(path)
   console.log('fetchFiles:', path, '→', apiPath)
@@ -2167,6 +2172,7 @@ async function fetchFiles(path: string = '/') {
           encryptedRoot: itemEncryptedRoot || undefined
         }
       })
+    fileTargetReady.value = true
     console.log('parsed items:', fileList.value)
   } catch (error) {
     if (requestSeq !== fileRequestSeq) return
@@ -3086,7 +3092,7 @@ async function refreshCurrentView() {
     } else if (showHelp.value) {
       return
     } else {
-      await fetchFiles(currentPath.value)
+      await fetchFiles(fileTargetReady.value ? currentPath.value : resolveInitialFilePath(currentPath.value))
     }
   } finally {
     manualRefresh.value = false
@@ -4018,6 +4024,10 @@ async function performUploadTask(task: UploadTask) {
 }
 
 async function uploadFilesWithDirectories(files: UploadItem[], extraDirectories?: Set<string>) {
+  if (!isFileView.value || !fileTargetReady.value) {
+    showInfo('请等待目标目录加载完成后再上传')
+    return
+  }
   const cleanPath = currentPath.value.replace(/^\//, '').replace(/\/$/, '')
   const ensuredDirs = new Set<string>()
   const token = localStorage.getItem('authToken') || ''
@@ -5459,6 +5469,7 @@ function openCreateFolderDialog(mode: 'file' | 'shared') {
 }
 
 function createFolder() {
+  if (!canUpload.value) return
   if (isSharedBrowse.value) {
     openCreateFolderDialog('shared')
     return
@@ -5554,6 +5565,10 @@ async function createSharedFolderWithName(name: string) {
 async function submitCreateFolder() {
   const mode = createFolderMode.value
   if (!mode) return
+  if (mode === 'file' && (!isFileView.value || !fileTargetReady.value)) {
+    showInfo('请等待目标目录加载完成后再新建文件夹')
+    return
+  }
   const name = createFolderForm.value.name.trim()
   const encrypted = mode === 'file' && createFolderForm.value.encrypted
   const cipherSuite = normalizeCipherSuite(createFolderForm.value.cipherSuite)
@@ -6095,6 +6110,7 @@ function handleAuthChanged(): void {
     fileRequestSeq++
     shareLocationRequest++
     loading.value = false
+    fileTargetReady.value = false
     fileList.value = []
     selectedFileRows.value = []
     fileSelectionNonce.value += 1
@@ -6728,13 +6744,13 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <div class="action-cluster">
                     <el-tooltip content="新建文件夹" placement="top">
-                      <el-button circle type="primary" :icon="FolderAdd" @click="createFolder" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="FolderAdd" @click="createFolder" />
                     </el-tooltip>
                     <el-tooltip content="上传文件" placement="top">
-                      <el-button circle type="primary" :icon="Upload" @click="triggerUpload" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="Upload" @click="triggerUpload" />
                     </el-tooltip>
                     <el-tooltip content="上传目录" placement="top">
-                      <el-button circle type="primary" :icon="FolderOpened" @click="triggerDirectoryUpload" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="FolderOpened" @click="triggerDirectoryUpload" />
                     </el-tooltip>
                   </div>
                   <div class="action-cluster action-cluster-subtle">
