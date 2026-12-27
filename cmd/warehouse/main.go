@@ -25,6 +25,20 @@ var (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "upgrade-config":
+			if len(os.Args) != 3 && len(os.Args) != 4 {
+				fmt.Fprintln(os.Stderr, "usage: warehouse upgrade-config <source> [destination]")
+				os.Exit(2)
+			}
+			var target string
+			if len(os.Args) == 4 {
+				target = os.Args[3]
+			}
+			if err := config.UpgradeConfig(os.Args[2], target); err != nil {
+				fmt.Fprintln(os.Stderr, "Warehouse configuration upgrade failed:", err)
+				os.Exit(1)
+			}
+			return
 		case "ha":
 			if err := runHACommand(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to run HA command: %v\n", err)

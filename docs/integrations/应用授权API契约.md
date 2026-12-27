@@ -297,9 +297,10 @@ WAREHOUSE_TEST_DATABASE_URL='postgresql://localhost/warehouse_test?sslmode=disab
 identity:
   node_url: "https://identity.example"
 integrations:
-  public_url: "https://warehouse.example"
   exchange_master_key: "<首次部署时独立生成>"
 ```
+
+授权页和分享链接使用请求的公开来源。反向代理终止 TLS 时，设置 `security.behind_proxy: true`，只向受信代理开放服务端口。用站点域名覆盖 `Host` 和 `X-Forwarded-Host`，用 `$scheme` 覆盖 `X-Forwarded-Proto`。直连时保留默认值 `false`，应用会忽略这两个转发头。升级前会检查配置，复制时仅从新版本配置移除 `integrations.public_url` 和 `server.public_url`，保留旧版本以便回退。
 
 用 `openssl rand -base64 32` 生成 Warehouse 自己的交换加密密钥。它只保护批准和兑换的重试响应，所有实例使用相同值，升级时保留原值。留空将停用新签发。生产配置文件建议权限 `0600`。不要把密钥写入升级脚本或 Git。
 

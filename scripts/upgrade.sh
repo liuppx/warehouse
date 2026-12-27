@@ -12,12 +12,13 @@ current_dir=$2
 target_dir=$3
 
 case "$phase" in
-    prepare|post-copy|finalize) ;;
-    copy-config)
-        [[ -f "${current_dir}/config.yaml" ]] || { printf 'Config file not found: %s/config.yaml\n' "$current_dir" >&2; exit 1; }
-        [[ -d "$target_dir" ]] || { printf 'Target directory not found: %s\n' "$target_dir" >&2; exit 1; }
-        cp -f "${current_dir}/config.yaml" "${target_dir}/config.yaml"
+    prepare)
+        "$target_dir/bin/warehouse" upgrade-config "$current_dir/config.yaml"
         ;;
+    copy-config)
+        "$target_dir/bin/warehouse" upgrade-config "$current_dir/config.yaml" "$target_dir/config.yaml"
+        ;;
+    post-copy|finalize) ;;
     *)
         printf 'Unsupported upgrade phase: %s\n' "$phase" >&2
         exit 1

@@ -152,6 +152,11 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "expiresIn must be 86400, 604800, or 2592000 seconds")
 		return
 	}
+	origin := requestOrigin(r)
+	if !config.ValidIntegrationOrigin(origin) {
+		h.writeError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid public Warehouse origin")
+		return
+	}
 	client, ok := h.registeredApp(w, r, request.AppID, request.RedirectURI)
 	if !ok {
 		return
@@ -214,7 +219,7 @@ func (h *IntegrationHandler) HandleCreate(w http.ResponseWriter, r *http.Request
 		h.internalError(w, r, "commit integration authorization", err)
 		return
 	}
-	authorizationURL := h.config.Integrations.PublicURL + "/authorize?requestid=" + url.QueryEscape(requestID)
+	authorizationURL := origin + "/authorize?requestid=" + url.QueryEscape(requestID)
 	h.writeJSON(w, r, http.StatusCreated, map[string]any{"id": authorizationID, "requestId": requestID, "authorizationUrl": authorizationURL,
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339), "maxExpiresAt": accessExpiresAt.UTC().Format(time.RFC3339)})
 }

@@ -132,7 +132,6 @@ type IdentityConfig struct {
 
 // IntegrationsConfig contains only Warehouse settings. Node owns the app registry.
 type IntegrationsConfig struct {
-	PublicURL         string `yaml:"public_url"`
 	ExchangeMasterKey string `yaml:"exchange_master_key"`
 }
 

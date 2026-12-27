@@ -279,16 +279,27 @@ func (l *Loader) validateIntegrations(config *Config) error {
 	if err != nil || len(key) != 32 {
 		return errors.New("integrations.exchange_master_key must be a base64-encoded 32-byte AES key in config.yaml")
 	}
-	integrations.PublicURL = strings.TrimRight(strings.TrimSpace(integrations.PublicURL), "/")
 	config.Identity.NodeURL = strings.TrimRight(strings.TrimSpace(config.Identity.NodeURL), "/")
-	for field, raw := range map[string]string{"integrations.public_url": integrations.PublicURL, "identity.node_url": config.Identity.NodeURL} {
-		origin, err := url.Parse(raw)
-		if err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" ||
-			(origin.Scheme != "https" && !(origin.Scheme == "http" && (origin.Hostname() == "localhost" || origin.Hostname() == "127.0.0.1"))) {
-			return fmt.Errorf("%s must be an HTTPS origin (HTTP allowed on localhost)", field)
-		}
+	if !ValidIntegrationOrigin(config.Identity.NodeURL) {
+		return errors.New("identity.node_url must be an HTTPS origin (HTTP allowed on localhost)")
 	}
 	return nil
+}
+
+// ValidIntegrationOrigin limits authorization links and Node calls to HTTPS or local development.
+func ValidIntegrationOrigin(raw string) bool {
+	origin, err := url.Parse(raw)
+	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" ||
+		strings.ContainsAny(raw, ",?#") || strings.HasSuffix(raw, ":") {
+		return false
+	}
+	if port := origin.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	host := origin.Hostname()
+	return origin.Scheme == "https" || (origin.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1"))
 }
 
 func validateSharedLoginState(config *Config) error {

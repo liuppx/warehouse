@@ -144,3 +144,21 @@ func TestClusterLoginRoutesRequireSharedStateOrConfiguredLoginNode(t *testing.T)
 		})
 	}
 }
+
+func TestOnlyConfiguredProxySuppliesOriginHeaders(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		cfg := config.DefaultConfig()
+		cfg.Security.BehindProxy = trusted
+		router := &Router{config: cfg, logger: zap.NewNop()}
+		req := httptest.NewRequest("GET", "http://localhost/", nil)
+		req.Header.Set("X-Forwarded-Host", "warehouse.example")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		router.applyMiddlewares(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, name := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
+				if (r.Header.Get(name) != "") != trusted {
+					t.Errorf("unexpected %s with behind_proxy=%v", name, trusted)
+				}
+			}
+		})).ServeHTTP(httptest.NewRecorder(), req)
+	}
+}

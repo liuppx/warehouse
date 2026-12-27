@@ -126,10 +126,12 @@ identity:
   identity_trust_dir: "/data/node"
 
 # User-approved asset access for community applications. Uses identity.node_url
-# above to check the published app and its callback. No per-app secrets or list.
+# above to check the published app and its callback. Authorization and share
+# links use the request origin. Behind a trusted proxy set security.behind_proxy
+# to true and overwrite Host, X-Forwarded-Host and X-Forwarded-Proto at ingress.
+# No per-app secrets or list.
 # Leave the key empty to disable issuing new grants. Keep it stable on all nodes.
 integrations:
-  public_url: "https://warehouse.example" # browser origin hosting /authorize
   exchange_master_key: "" # generate with: openssl rand -base64 32
 
 # Email / Notification Delivery Configuration

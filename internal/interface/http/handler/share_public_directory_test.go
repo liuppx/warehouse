@@ -148,3 +148,20 @@ func (r *publicDirectoryHandlerUserRepo) UpdateUsedSpaceDelta(context.Context, s
 func (r *publicDirectoryHandlerUserRepo) UpdateQuota(context.Context, string, int64) error {
 	return nil
 }
+
+func TestShareLinksUseForwardedBrowserOrigin(t *testing.T) {
+	h := NewShareHandler(nil, zap.NewNop())
+	req := httptest.NewRequest("GET", "http://private.example/", nil)
+	req.Header.Set("X-Forwarded-Host", "assets.example")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := h.buildShareURL(req, "token", "a b", false); got != "https://assets.example/api/v1/public/share/token/a%20b" {
+		t.Fatalf("unexpected file URL %s", got)
+	}
+	if got := h.buildShareURL(req, "token", "", true); got != "https://assets.example/share/token" {
+		t.Fatalf("unexpected directory URL %s", got)
+	}
+	req.Header.Set("X-Forwarded-Host", "other.example")
+	if got := h.buildShareURL(req, "token", "", true); got != "https://other.example/share/token" {
+		t.Fatalf("unexpected unconfigured URL %s", got)
+	}
+}
