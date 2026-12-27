@@ -226,3 +226,24 @@ func TestValidateQuotaRejectsInvalidAutoReconcileSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOnlyChecksDoNotCreateStorageDirectory(t *testing.T) {
+	t.Setenv("WAREHOUSE_S3_ENABLED", "false")
+	t.Setenv("WEBDAV_DIRECTORY", "")
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	missing := filepath.Join(dir, "unmounted")
+	if err := os.WriteFile(cfg, []byte("webdav:\n  directory: "+missing+"\n  auto_create_directory: true\nweb3:\n  jwt_secret: test-only-jwt-secret-with-at-least-32-chars\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l := NewLoader()
+	if _, err := l.LoadReadOnly(cfg, nil); err == nil || !strings.Contains(err.Error(), "directory does not exist") {
+		t.Fatalf("want missing storage error, got %v", err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("unexpected storage directory")
+	}
+	if _, err := l.Load(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+}

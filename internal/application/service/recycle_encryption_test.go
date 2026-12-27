@@ -62,7 +62,7 @@ func TestRecoverWalletContext(t *testing.T) {
 				t.Fatalf("quota %d != marker size %d", u.UsedSpace, len(data))
 			}
 			next := target + "-again"
-			delta, err := restoreWalletDirectory(u, target, next, "/personal/restored")
+			delta, err := restoreWalletDirectory(context.Background(), u, target, next, "/personal/restored")
 			if err != nil || delta != 0 {
 				t.Fatalf("second recovery: %d %v", delta, err)
 			}
@@ -94,7 +94,7 @@ func TestRestoreWalletDirectoryLeavesSourceIntactOnFailure(t *testing.T) {
 		want  error
 	}{{u.UsedSpace, user.ErrQuotaExceeded}, {0, os.ErrExist}} {
 		u.Quota = test.quota
-		delta, err := restoreWalletDirectory(u, src, dst, "/personal/old")
+		delta, err := restoreWalletDirectory(context.Background(), u, src, dst, "/personal/old")
 		if delta != 0 || !errors.Is(err, test.want) {
 			t.Fatalf("want %v, got delta %d, %v", test.want, delta, err)
 		}
@@ -102,5 +102,111 @@ func TestRestoreWalletDirectoryLeavesSourceIntactOnFailure(t *testing.T) {
 		if err != nil || string(data) != raw {
 			t.Fatalf("source marker changed: %v", err)
 		}
+	}
+}
+
+func TestRestoreNestedWalletDirectories(t *testing.T) {
+	const (
+		wallet = `{"version":1,"encrypted":true,"passwordSource":"wallet","extra":1}`
+		extra  = `{"version":1,"encrypted":true,"passwordSource":"wallet+password"}`
+		pinned = `{"version":1,"encrypted":true,"passwordSource":"wallet","passwordContext":"/personal/before"}`
+		manual = `{"version":1,"encrypted":true,"passwordSource":"manual"}`
+	)
+	base := t.TempDir()
+	src, dst := filepath.Join(base, "deleted"), filepath.Join(base, "new")
+	original := map[string]string{"a": wallet, "多级/更深": extra, "b": pinned, "c": manual}
+	for dir, raw := range original {
+		if err := os.MkdirAll(filepath.Join(src, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, dir, walletMarkerName), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, "a", "note"), []byte("ciphertext"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(file string) string {
+		t.Helper()
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+	checkOriginal := func() {
+		t.Helper()
+		for dir, raw := range original {
+			if read(filepath.Join(src, dir, walletMarkerName)) != raw {
+				t.Fatalf("unexpected change in %s", dir)
+			}
+		}
+	}
+	u := user.NewUser("owner", "owner")
+	recoverDir := func(ctx context.Context) (int64, error) {
+		return restoreWalletDirectory(ctx, u, src, dst, "/personal/原名/")
+	}
+	// Each marker fits separately but the two together exceed the quota.
+	u.Quota = 55
+	if delta, err := recoverDir(t.Context()); !errors.Is(err, user.ErrQuotaExceeded) || delta != 0 {
+		t.Fatalf("quota: %d %v", delta, err)
+	}
+	checkOriginal()
+	u.Quota = 0
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := recoverDir(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	checkOriginal()
+	if err := os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if delta, err := recoverDir(t.Context()); !errors.Is(err, os.ErrExist) || delta != 0 {
+		t.Fatalf("conflict: %d %v", delta, err)
+	}
+	checkOriginal()
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "external")
+	if err := os.WriteFile(outside, []byte(wallet), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(src, walletMarkerName)
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverDir(t.Context()); err == nil || read(outside) != wallet {
+		t.Fatal("invalid marker followed")
+	}
+	checkOriginal()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	delta, err := recoverDir(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for dir, raw := range original {
+		got := read(filepath.Join(dst, dir, walletMarkerName))
+		total += int64(len(got) - len(raw))
+		if raw == pinned || raw == manual {
+			if got != raw {
+				t.Fatalf("changed marker in %s", dir)
+			}
+			continue
+		}
+		var fields map[string]any
+		if json.Unmarshal([]byte(got), &fields) != nil || fields["passwordContext"] != "/personal/原名/"+dir {
+			t.Fatalf("wrong context in %s", dir)
+		}
+	}
+	if delta != total || total <= 0 || read(filepath.Join(dst, "a", "note")) != "ciphertext" {
+		t.Fatal("incorrect size delta or file changed")
+	}
+	if delta, err = restoreWalletDirectory(t.Context(), u, dst, src, "/personal/new"); err != nil || delta != 0 {
+		t.Fatalf("second recovery: %d %v", delta, err)
 	}
 }

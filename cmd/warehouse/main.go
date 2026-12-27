@@ -7,12 +7,15 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/yeying-community/warehouse/internal/container"
 	apphealth "github.com/yeying-community/warehouse/internal/health"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
 	"github.com/yeying-community/warehouse/internal/infrastructure/database"
+	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"go.uber.org/zap"
 )
 
@@ -84,13 +87,27 @@ func runServer(args []string) {
 
 	// 加载配置
 	configFile, _ := flags.GetString("config")
+	checkS3, _ := flags.GetBool("check-s3-credentials")
+	checkReady, _ := flags.GetBool("check-ready")
+	if checkS3 && checkReady {
+		fmt.Fprintln(os.Stderr, "Run --check-ready and --check-s3-credentials separately")
+		os.Exit(2)
+	}
 	cfg, err := loadConfig(configFile, flags)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
 	}
 
-	if checkReady, _ := flags.GetBool("check-ready"); checkReady {
+	if checkS3 {
+		if err := checkS3Credentials(cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "S3 credential check failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if checkReady {
 		if err := runReadinessCheck(cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "Readiness check failed: %v\n", err)
 			os.Exit(1)
@@ -172,6 +189,7 @@ func parseFlags(args []string) *pflag.FlagSet {
 	flags.StringP("config", "c", "", "Config file path (default: config.yaml)")
 	flags.BoolP("version", "v", false, "Show version")
 	flags.BoolP("help", "h", false, "Show help")
+	flags.Bool("check-s3-credentials", false, "Check active S3 credentials against config.yaml and exit")
 	flags.Bool("check-ready", false, "Run dependency readiness check and exit")
 
 	// 服务器选项
@@ -210,7 +228,13 @@ func loadConfig(configFile string, flags *pflag.FlagSet) (*config.Config, error)
 	}
 
 	loader := config.NewLoader()
-	cfg, err := loader.Load(configFile, flags)
+	load := loader.Load
+	if flags != nil {
+		if check, _ := flags.GetBool("check-s3-credentials"); check {
+			load = loader.LoadReadOnly
+		}
+	}
+	cfg, err := load(configFile, flags)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
@@ -314,8 +338,7 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println("  warehouse --version")
 	fmt.Println()
 	fmt.Println("  # Show HA status")
-	fmt.Println("  warehouse ha init-owners -c config.yaml [--apply]")
-	fmt.Println("  warehouse ha promote-replica -c config.yaml --owner-id ID --source-node ID --epoch N --source-stopped")
+	printHAHelp()
 	fmt.Println()
 	fmt.Println("  # Check quota drift for one user")
 	fmt.Println("  warehouse quota check -c config.yaml --username alice")
@@ -325,6 +348,32 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println()
 	fmt.Println("  # Clean historical sync artifacts from recycle")
 	fmt.Println("  warehouse recycle clean-sync-artifacts -c config.yaml --dry-run")
+}
+
+func checkS3Credentials(cfg *config.Config) error {
+	if !cfg.S3.Enabled {
+		return fmt.Errorf("S3 is disabled")
+	}
+	box, err := crypto.NewSecretBoxBase64(cfg.S3.CredentialMasterKey)
+	if err != nil {
+		return err
+	}
+	db, err := database.NewPostgresDB(cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	checked, failed, err := repository.NewPostgresS3CredentialRepository(db.DB, box).CheckActiveSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("checked=%d failed=%d\n", checked, failed)
+	if failed > 0 {
+		return fmt.Errorf("verify s3.credential_master_key and stored credential data before upgrading")
+	}
+	return nil
 }
 
 func runReadinessCheck(cfg *config.Config) error {

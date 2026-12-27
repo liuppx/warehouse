@@ -70,32 +70,54 @@ func (r *PostgresS3CredentialRepository) Create(ctx context.Context, credential 
 	return nil
 }
 
+const s3CredentialMetadata = `id, owner_user_id, name, access_key_id, secret_key_version, root_path,
+    permissions, status, expires_at, last_used_at, created_at, updated_at`
+
+// ListByOwner must remain usable for revocation even when an old secret can no longer be opened.
 func (r *PostgresS3CredentialRepository) ListByOwner(ctx context.Context, ownerUserID string) ([]*s3credential.Credential, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, owner_user_id, name, access_key_id, secret_ciphertext,
-			secret_key_version, root_path, permissions, status, expires_at, last_used_at, created_at, updated_at
+		SELECT `+s3CredentialMetadata+`
 		FROM s3_credentials WHERE owner_user_id = $1 ORDER BY created_at DESC
 	`, ownerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("list s3 credentials: %w", err)
 	}
 	defer rows.Close()
-	return r.scanRows(rows)
+	items := make([]*s3credential.Credential, 0)
+	for rows.Next() {
+		item, err := scanS3Credential(rows, nil)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate s3 credentials: %w", err)
+	}
+	return items, nil
 }
 
 func (r *PostgresS3CredentialRepository) FindByAccessKeyID(ctx context.Context, accessKeyID string) (*s3credential.Credential, error) {
 	row := r.db.QueryRowContext(ctx, `
-		SELECT id, owner_user_id, name, access_key_id, secret_ciphertext,
-			secret_key_version, root_path, permissions, status, expires_at, last_used_at, created_at, updated_at
+		SELECT `+s3CredentialMetadata+`, secret_ciphertext
 		FROM s3_credentials WHERE access_key_id = $1
 	`, accessKeyID)
-	credential, err := r.scanRow(row)
+	var ciphertext string
+	credential, err := scanS3Credential(row, &ciphertext)
 	if err == sql.ErrNoRows {
 		return nil, s3credential.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("find s3 credential: %w", err)
 	}
+	if r.secretBox == nil {
+		return nil, crypto.ErrInvalidMasterKey
+	}
+	secret, err := r.secretBox.Open(ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt s3 secret: %w", err)
+	}
+	credential.Secret = secret
 	return credential, nil
 }
 
@@ -159,38 +181,18 @@ type s3CredentialScanner interface {
 	Scan(dest ...any) error
 }
 
-func (r *PostgresS3CredentialRepository) scanRows(rows *sql.Rows) ([]*s3credential.Credential, error) {
-	items := make([]*s3credential.Credential, 0)
-	for rows.Next() {
-		item, err := r.scanRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate s3 credentials: %w", err)
-	}
-	return items, nil
-}
-
-func (r *PostgresS3CredentialRepository) scanRow(scanner s3CredentialScanner) (*s3credential.Credential, error) {
-	var ciphertext string
+func scanS3Credential(scanner s3CredentialScanner, ciphertext *string) (*s3credential.Credential, error) {
 	var expiresAt, lastUsedAt sql.NullTime
 	item := &s3credential.Credential{}
-	if err := scanner.Scan(&item.ID, &item.OwnerUserID, &item.Name, &item.AccessKeyID,
-		&ciphertext, &item.SecretKeyVersion, &item.RootPath, &item.Permissions, &item.Status, &expiresAt, &lastUsedAt,
-		&item.CreatedAt, &item.UpdatedAt); err != nil {
+	fields := []any{&item.ID, &item.OwnerUserID, &item.Name, &item.AccessKeyID,
+		&item.SecretKeyVersion, &item.RootPath, &item.Permissions, &item.Status, &expiresAt, &lastUsedAt,
+		&item.CreatedAt, &item.UpdatedAt}
+	if ciphertext != nil {
+		fields = append(fields, ciphertext)
+	}
+	if err := scanner.Scan(fields...); err != nil {
 		return nil, err
 	}
-	if r.secretBox == nil {
-		return nil, crypto.ErrInvalidMasterKey
-	}
-	secret, err := r.secretBox.Open(ciphertext)
-	if err != nil {
-		return nil, fmt.Errorf("decrypt s3 secret: %w", err)
-	}
-	item.Secret = secret
 	if expiresAt.Valid {
 		item.ExpiresAt = &expiresAt.Time
 	}
@@ -198,4 +200,28 @@ func (r *PostgresS3CredentialRepository) scanRow(scanner s3CredentialScanner) (*
 		item.LastUsedAt = &lastUsedAt.Time
 	}
 	return item, nil
+}
+
+// CheckActiveSecrets is an explicit operator check, never part of list or readiness.
+func (r *PostgresS3CredentialRepository) CheckActiveSecrets(ctx context.Context) (checked, failed int, err error) {
+	if r.secretBox == nil {
+		return 0, 0, crypto.ErrInvalidMasterKey
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT secret_ciphertext FROM s3_credentials
+		WHERE status = $1 AND (expires_at IS NULL OR expires_at > NOW())`, s3credential.StatusActive)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ciphertext string
+		if err := rows.Scan(&ciphertext); err != nil {
+			return 0, 0, err
+		}
+		checked++
+		if _, err := r.secretBox.Open(ciphertext); err != nil {
+			failed++
+		}
+	}
+	return checked, failed, rows.Err()
 }
