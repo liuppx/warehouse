@@ -7,12 +7,15 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/yeying-community/warehouse/internal/container"
 	apphealth "github.com/yeying-community/warehouse/internal/health"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
+	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
 	"github.com/yeying-community/warehouse/internal/infrastructure/database"
+	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"go.uber.org/zap"
 )
 
@@ -88,6 +91,14 @@ func runServer(args []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)
+	}
+
+	if checkS3, _ := flags.GetBool("check-s3-credentials"); checkS3 {
+		if err := checkS3Credentials(cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "S3 credential check failed:", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if checkReady, _ := flags.GetBool("check-ready"); checkReady {
@@ -172,6 +183,7 @@ func parseFlags(args []string) *pflag.FlagSet {
 	flags.StringP("config", "c", "", "Config file path (default: config.yaml)")
 	flags.BoolP("version", "v", false, "Show version")
 	flags.BoolP("help", "h", false, "Show help")
+	flags.Bool("check-s3-credentials", false, "Check active S3 credentials against config.yaml and exit")
 	flags.Bool("check-ready", false, "Run dependency readiness check and exit")
 
 	// 服务器选项
@@ -325,6 +337,32 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println()
 	fmt.Println("  # Clean historical sync artifacts from recycle")
 	fmt.Println("  warehouse recycle clean-sync-artifacts -c config.yaml --dry-run")
+}
+
+func checkS3Credentials(cfg *config.Config) error {
+	if !cfg.S3.Enabled {
+		return fmt.Errorf("S3 is disabled")
+	}
+	box, err := crypto.NewSecretBoxBase64(cfg.S3.CredentialMasterKey)
+	if err != nil {
+		return err
+	}
+	db, err := database.NewPostgresDB(cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	checked, failed, err := repository.NewPostgresS3CredentialRepository(db.DB, box).CheckActiveSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("checked=%d failed=%d\n", checked, failed)
+	if failed > 0 {
+		return fmt.Errorf("verify s3.credential_master_key and stored credential data before upgrading")
+	}
+	return nil
 }
 
 func runReadinessCheck(cfg *config.Config) error {
