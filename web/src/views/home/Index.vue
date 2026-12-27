@@ -20,6 +20,7 @@ import {
   isEncryptedDirectoryMetadataFileName,
   normalizeEncryptedDirectoryPasswordSource,
   removeEncryptedRootsForDeletedPath,
+  restoredDirectoryRoot,
   resolveEncryptedRoot,
   setEncryptedDirectoryPassword
 } from '@/utils/encryptedDirectory'
@@ -48,6 +49,8 @@ const loading = ref(false)
 const fileList = ref<FileItem[]>([])
 let fileRequestSeq = 0
 const currentPath = ref('/')
+// "/" is a placeholder until the first directory listing succeeds.
+const fileTargetReady = ref(false)
 const quota = ref({ quota: 0, used: 0, available: 0, percentage: 0, unlimited: true })
 const userInfo = ref<{
   username: string
@@ -368,7 +371,7 @@ const isFileView = computed(() => !showRecycle.value && !showShare.value && !sho
 const canUpload = computed(() => {
   if (!isFileView.value && !showSharedWithMe.value) return false
   if (showSharedWithMe.value) return isSharedBrowse.value && sharedCanCreate.value
-  return true
+  return fileTargetReady.value
 })
 const isSharedBrowse = computed(() => showSharedWithMe.value && !!sharedActive.value)
 const sharedPermissions = computed(() => sharedActive.value?.permissions || [])
@@ -467,9 +470,9 @@ const mobileActionGroups = computed<MobileActionGroup[]>(() => {
     {
       title: '上传与新建',
       items: [
-        { command: 'createFolder', label: '新建文件夹' },
-        { command: 'uploadFile', label: '上传文件' },
-        { command: 'uploadDir', label: '上传目录' }
+        { command: 'createFolder', label: '新建文件夹', disabled: !canUpload.value },
+        { command: 'uploadFile', label: '上传文件', disabled: !canUpload.value },
+        { command: 'uploadDir', label: '上传目录', disabled: !canUpload.value }
       ]
     },
     {
@@ -1122,6 +1125,7 @@ function normalizeEncryptedDirectoryMetadata(value: unknown): EncryptedDirectory
     encrypted: true,
     cipherSuite: normalizeCipherSuite(payload.cipherSuite),
     passwordSource: normalizeEncryptedDirectoryPasswordSource(payload.passwordSource),
+    passwordContext: payload.passwordContext,
     createdAt: typeof payload.createdAt === 'string' && payload.createdAt ? payload.createdAt : new Date(0).toISOString()
   }
 }
@@ -1207,12 +1211,15 @@ function getEncryptedDirectoryProtectionLabelForRoot(rootPath: string | null | u
 
 async function buildEncryptedDirectoryCryptoOptions(rootPath: string, suite?: string) {
   const normalizedRoot = normalizeEncryptedRootPath(rootPath)
+  // A preview or upload can start before the background marker read completes.
+  const metadata = await fetchEncryptedDirectoryMetadata(normalizedRoot)
+  if (!metadata) throw new Error('无法读取加密目录元数据，请刷新目录后重试')
   const passwordSource = getEncryptedDirectoryPasswordSource(normalizedRoot)
   const password = passwordSource === 'wallet' ? '' : await ensureEncryptedDirectoryPassword(normalizedRoot)
   return {
     password,
     passwordSource,
-    passwordContext: buildEncryptedDirectoryPasswordContext(normalizedRoot),
+    passwordContext: buildEncryptedDirectoryPasswordContext(normalizedRoot, metadata.passwordContext),
     suite: suite || getEncryptedDirectoryCipherSuite(normalizedRoot)
   }
 }
@@ -1230,7 +1237,8 @@ async function fetchEncryptedDirectoryMetadata(rootPath: string): Promise<Encryp
       'Accept': 'application/json'
     }
   })
-  if (!response.ok) return null
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error(`读取加密目录元数据失败 (HTTP ${response.status})`)
 
   try {
     const metadata = normalizeEncryptedDirectoryMetadata(await response.json())
@@ -1241,6 +1249,12 @@ async function fetchEncryptedDirectoryMetadata(rootPath: string): Promise<Encryp
     registerEncryptedDirectoryRoot(normalizedRoot)
     return null
   }
+}
+
+function preloadEncryptedDirectoryMetadata(rootPath: string) {
+  void fetchEncryptedDirectoryMetadata(rootPath).catch(error => {
+    console.warn('读取加密目录元数据失败', error)
+  })
 }
 
 async function loadCipherSuiteOptions(): Promise<void> {
@@ -1427,7 +1441,7 @@ async function discoverEncryptedRootForPath(path: string): Promise<string | null
     const items = parsePropfindResponse(xml, davPath, DAV_PREFIX)
     if (items.some(item => isEncryptedDirectoryMetadataFileName(item.name))) {
       registerEncryptedDirectoryRoot(candidate)
-      void fetchEncryptedDirectoryMetadata(candidate)
+      preloadEncryptedDirectoryMetadata(candidate)
       return normalizeEncryptedRootPath(candidate)
     }
   }
@@ -2111,6 +2125,9 @@ function handleIdentityMessage(event: MessageEvent) {
 // 获取文件列表 (WebDAV PROPFIND)
 async function fetchFiles(path: string = '/') {
   const requestSeq = ++fileRequestSeq
+  if (normalizeDirectoryPath(path) !== normalizeDirectoryPath(currentPath.value)) {
+    fileTargetReady.value = false
+  }
   loading.value = true
   const apiPath = buildDavPath(path)
   console.log('fetchFiles:', path, '→', apiPath)
@@ -2140,7 +2157,7 @@ async function fetchFiles(path: string = '/') {
     const hasEncryptionMarker = parsedItems.some(item => isEncryptedDirectoryMetadataFileName(item.name))
     if (hasEncryptionMarker) {
       registerEncryptedDirectoryRoot(currentDirRoot)
-      void fetchEncryptedDirectoryMetadata(currentDirRoot)
+      preloadEncryptedDirectoryMetadata(currentDirRoot)
     }
     const encryptedRoot = hasEncryptionMarker
       ? currentDirRoot
@@ -2159,6 +2176,7 @@ async function fetchFiles(path: string = '/') {
           encryptedRoot: itemEncryptedRoot || undefined
         }
       })
+    fileTargetReady.value = true
     console.log('parsed items:', fileList.value)
   } catch (error) {
     if (requestSeq !== fileRequestSeq) return
@@ -3078,7 +3096,7 @@ async function refreshCurrentView() {
     } else if (showHelp.value) {
       return
     } else {
-      await fetchFiles(currentPath.value)
+      await fetchFiles(fileTargetReady.value ? currentPath.value : resolveInitialFilePath(currentPath.value))
     }
   } finally {
     manualRefresh.value = false
@@ -4010,6 +4028,10 @@ async function performUploadTask(task: UploadTask) {
 }
 
 async function uploadFilesWithDirectories(files: UploadItem[], extraDirectories?: Set<string>) {
+  if (!isFileView.value || !fileTargetReady.value) {
+    showInfo('请等待目标目录加载完成后再上传')
+    return
+  }
   const cleanPath = currentPath.value.replace(/^\//, '').replace(/\/$/, '')
   const ensuredDirs = new Set<string>()
   const token = localStorage.getItem('authToken') || ''
@@ -4955,6 +4977,7 @@ function syncViewportMode() {
 // 恢复文件
 async function recoverFile(item: RecycleItem) {
   if (!(await confirmAction(`确定恢复 ${item.name} 吗？`, '恢复项目'))) return
+  let restoredName = ''
   try {
     await recycleApi.recover(item.hash)
   } catch (error) {
@@ -4984,6 +5007,7 @@ async function recoverFile(item: RecycleItem) {
 
       try {
         await recycleApi.recover(item.hash, newName)
+        restoredName = newName
         break
       } catch (retryError) {
         if (String(retryError).includes('recycle target already exists')) {
@@ -4993,6 +5017,18 @@ async function recoverFile(item: RecycleItem) {
         showError(`恢复失败: ${String(retryError)}`)
         return
       }
+    }
+  }
+  if (item.isDir) {
+    // Only inspect the successful destination. A same-named replacement at
+    // the original path belongs to a different directory.
+    const root = restoredDirectoryRoot(item.path, restoredName)
+    unregisterExactEncryptedDirectoryRoot(root)
+    try {
+      await fetchEncryptedDirectoryMetadata(root)
+    } catch (error) {
+      console.warn('恢复后无法读取加密目录元数据', error)
+      showInfo('目录已恢复，请进入目录确认加密状态')
     }
   }
   showSuccess('恢复成功')
@@ -5437,6 +5473,7 @@ function openCreateFolderDialog(mode: 'file' | 'shared') {
 }
 
 function createFolder() {
+  if (!canUpload.value) return
   if (isSharedBrowse.value) {
     openCreateFolderDialog('shared')
     return
@@ -5452,7 +5489,7 @@ async function createEncryptedDirectoryMarker(
 ) {
   const token = localStorage.getItem('authToken') || ''
   const metadataPath = buildEncryptedDirectoryMetadataPath(directoryPath)
-  const metadata = buildEncryptedDirectoryMetadata(cipherSuite, passwordSource)
+  const metadata = buildEncryptedDirectoryMetadata(cipherSuite, passwordSource, directoryPath)
   const response = await fetch(buildDavPath(metadataPath), {
     method: 'PUT',
     headers: {
@@ -5532,6 +5569,10 @@ async function createSharedFolderWithName(name: string) {
 async function submitCreateFolder() {
   const mode = createFolderMode.value
   if (!mode) return
+  if (mode === 'file' && (!isFileView.value || !fileTargetReady.value)) {
+    showInfo('请等待目标目录加载完成后再新建文件夹')
+    return
+  }
   const name = createFolderForm.value.name.trim()
   const encrypted = mode === 'file' && createFolderForm.value.encrypted
   const cipherSuite = normalizeCipherSuite(createFolderForm.value.cipherSuite)
@@ -6022,10 +6063,18 @@ onMounted(() => {
 onMounted(() => {
   if (loggedIn.value) {
     fetchQuota()
-    fetchUserInfo()
+    const userInfoReady = fetchUserInfo()
     void (async () => {
       await fetchAssetSpaces()
-      await restoreView()
+      // Restoring adminUsers before its capability arrives would persist
+      // the account fallback and lose the user's selected view.
+      if (
+        localStorage.getItem(VIEW_STORAGE_KEY) === 'quotaManage' &&
+        localStorage.getItem(MANAGEMENT_SECTION_STORAGE_KEY) === 'adminUsers'
+      ) {
+        await userInfoReady
+      }
+      if (loggedIn.value) await restoreView()
     })()
   }
 })
@@ -6065,6 +6114,7 @@ function handleAuthChanged(): void {
     fileRequestSeq++
     shareLocationRequest++
     loading.value = false
+    fileTargetReady.value = false
     fileList.value = []
     selectedFileRows.value = []
     fileSelectionNonce.value += 1
@@ -6698,13 +6748,13 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <div class="action-cluster">
                     <el-tooltip content="新建文件夹" placement="top">
-                      <el-button circle type="primary" :icon="FolderAdd" @click="createFolder" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="FolderAdd" @click="createFolder" />
                     </el-tooltip>
                     <el-tooltip content="上传文件" placement="top">
-                      <el-button circle type="primary" :icon="Upload" @click="triggerUpload" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="Upload" @click="triggerUpload" />
                     </el-tooltip>
                     <el-tooltip content="上传目录" placement="top">
-                      <el-button circle type="primary" :icon="FolderOpened" @click="triggerDirectoryUpload" />
+                      <el-button circle type="primary" :disabled="!canUpload" :icon="FolderOpened" @click="triggerDirectoryUpload" />
                     </el-tooltip>
                   </div>
                   <div class="action-cluster action-cluster-subtle">
