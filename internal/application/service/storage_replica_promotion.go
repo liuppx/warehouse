@@ -35,17 +35,29 @@ func PromoteStorageReplica(ctx context.Context, cfg *config.Config, owners *repo
 		return result, fmt.Errorf("open local replica storage (stop the target Warehouse before promotion): %w", err)
 	}
 	defer directory.Close()
-	err = owners.PromoteReplica(ctx, ownerID, source, cfg.Node.ID, epoch, func(assignment repository.StorageOwnerAssignment, revision string, usedSpace int64) error {
-		result.Version = snapshotVersion(ownerID, assignment, revision)
+	err = owners.PromoteReplica(ctx, ownerID, source, cfg.Node.ID, epoch, func(assignment repository.StorageOwnerAssignment, revision string, sequence, usedSpace int64) error {
+		position := repository.StorageOwnerRevision{Revision: revision, Sequence: sequence}
+		result.Version = snapshotVersionV2(ownerID, assignment, position)
 		result.UsedSpace = usedSpace
 		snapshotDir := filepath.Join(directory.Name(), snapshotHash([]byte(ownerID)))
-		if currentSnapshot(snapshotDir) != result.Version {
-			return fmt.Errorf("current snapshot does not match the latest source revision and assignment; required snapshot %s", result.Version)
-		}
 		items, err := recycleRepo.GetByUserID(ctx, ownerID)
 		if err != nil {
 			return err
 		}
+		if manifest, version := replicaManifestCurrent(snapshotDir); version == result.Version {
+			if err := validateReplicaManifestPosition(cfg.Node.ForwardingSecret, ownerID, assignment, position, manifest); err != nil {
+				return err
+			}
+			if manifest.BaseArchiveVersion == "" || currentSnapshot(snapshotDir) != manifest.BaseArchiveVersion {
+				return errors.New("replica manifest full baseline is unavailable")
+			}
+			return restoreStorageManifestSnapshot(ctx, cfg, assignment.Directory, snapshotDir, manifest, usedSpace, items)
+		}
+		legacyVersion := snapshotVersion(ownerID, assignment, revision)
+		if currentSnapshot(snapshotDir) != legacyVersion {
+			return fmt.Errorf("current replica does not match the latest source revision and assignment; required snapshot %s", result.Version)
+		}
+		result.Version = legacyVersion
 		return restoreStorageSnapshot(ctx, cfg, assignment.Directory, snapshotDir, result.Version, usedSpace, items)
 	})
 	return result, err

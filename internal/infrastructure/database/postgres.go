@@ -406,8 +406,10 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			WHERE replica_node_id IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS cluster_storage_revisions (
 			owner_user_id VARCHAR(50) PRIMARY KEY REFERENCES cluster_storage_owners(owner_user_id) ON DELETE CASCADE,
-			revision TEXT NOT NULL
+			revision TEXT NOT NULL,
+			sequence BIGINT NOT NULL DEFAULT 0 CHECK (sequence >= 0)
 		)`,
+		`ALTER TABLE cluster_storage_revisions ADD COLUMN IF NOT EXISTS sequence BIGINT NOT NULL DEFAULT 0 CHECK (sequence >= 0)`,
 
 		// 站内消息盒子：用户和管理员提醒
 		`CREATE TABLE IF NOT EXISTS notifications (
