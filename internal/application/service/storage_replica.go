@@ -1,7 +1,9 @@
 package service
 
 import (
+	"archive/tar"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -24,17 +27,49 @@ import (
 
 const (
 	StorageReplicaPath   = "/api/v1/internal/cluster/replica/"
+	storageReplicaV2Path = StorageReplicaPath + "v2/"
 	snapshotDigestHeader = "X-Warehouse-Snapshot-SHA256"
+	replicaModeHeader    = "X-Warehouse-Replica-Mode"
 )
 
 type StorageReplica struct {
 	cfg       *config.Config
-	owners    *repository.PostgresStorageOwnerRepository
+	owners    storageReplicaOwnerRepository
 	nodes     repository.ClusterNodeRepository
 	recycle   *RecycleService
 	directory *os.File
 	client    *http.Client
 	logger    *zap.Logger
+}
+
+type storageReplicaOwnerRepository interface {
+	Find(context.Context, string) (repository.StorageOwnerAssignment, error)
+	ListReplicaAssignments(context.Context, string) ([]repository.StorageReplicaAssignment, error)
+	ReplicaPosition(context.Context, string) (repository.StorageOwnerRevision, error)
+	ReplicaRevision(context.Context, string) (string, error)
+	PinSnapshot(context.Context, string, repository.StorageOwnerAssignment) (func(), error)
+}
+
+type replicaCountingReadCloser struct {
+	io.ReadCloser
+	bytes int64
+}
+
+type replicaCountingWriter struct {
+	writer io.Writer
+	bytes  int64
+}
+
+func (w *replicaCountingWriter) Write(buf []byte) (int, error) {
+	n, err := w.writer.Write(buf)
+	w.bytes += int64(n)
+	return n, err
+}
+
+func (r *replicaCountingReadCloser) Read(buf []byte) (int, error) {
+	n, err := r.ReadCloser.Read(buf)
+	r.bytes += int64(n)
+	return n, err
 }
 
 func OpenStorageReplica(cfg *config.Config, owners *repository.PostgresStorageOwnerRepository, nodes repository.ClusterNodeRepository, recycle *RecycleService, logger *zap.Logger) (*StorageReplica, error) {
@@ -64,6 +99,14 @@ func (s *StorageReplica) Handler() http.Handler {
 }
 
 func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(strings.TrimPrefix(r.URL.Path, StorageReplicaPath), "v2/") {
+		s.serveSnapshotV2(w, r)
+		return
+	}
+	s.serveLegacySnapshot(w, r)
+}
+
+func (s *StorageReplica) serveLegacySnapshot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -107,6 +150,11 @@ func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", tag)
 	if r.Header.Get("If-None-Match") == tag {
+		s.logger.Info("owner replica generation is current",
+			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", 0),
+			zap.Duration("duration", 0), zap.String("mode", "legacy_not_modified"), zap.String("result", "not_modified"))
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -118,8 +166,13 @@ func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.Header().Set("Trailer", snapshotDigestHeader)
 	digest := sha256.New()
-	if err := s.writeSnapshot(ctx, io.MultiWriter(w, digest), string(ownerID), assignment.Directory); err != nil {
-		s.logger.Warn("owner snapshot generation failed", zap.String("owner_id", string(ownerID)), zap.Error(err))
+	started := time.Now()
+	counter := &replicaCountingWriter{writer: io.MultiWriter(w, digest)}
+	if err := s.writeSnapshot(ctx, counter, string(ownerID), assignment.Directory); err != nil {
+		s.logger.Warn("owner snapshot generation failed", zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
+			zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_full"), zap.String("result", "retry"), zap.Error(err))
 		// A missing trailer makes the receiver discard the entire transfer.
 		return
 	}
@@ -131,15 +184,253 @@ func (s *StorageReplica) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 	currentRevision, err := s.snapshotRevision(checkCtx, string(ownerID), assignment)
 	if err != nil {
 		s.logger.Info("owner snapshot discarded because storage is busy",
-			zap.String("owner_id", string(ownerID)), zap.Error(err))
+			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
+			zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_full"),
+			zap.String("result", "discarded"), zap.Error(err))
 		return
 	}
 	if currentRevision != revision {
 		s.logger.Info("owner snapshot discarded because storage changed during transfer",
-			zap.String("owner_id", string(ownerID)))
+			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
+			zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_full"),
+			zap.String("result", "discarded"))
 		return
 	}
+	s.logger.Info("owner replica generation streamed", zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+		zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+		zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
+		zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_full"), zap.String("result", "streamed"))
 	w.Header().Set(snapshotDigestHeader, hex.EncodeToString(digest.Sum(nil)))
+}
+
+func (s *StorageReplica) serveSnapshotV2(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, storageReplicaV2Path), "/")
+	if len(parts) < 1 || len(parts) > 2 {
+		http.NotFound(w, r)
+		return
+	}
+	ownerID, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
+	if err != nil || len(ownerID) == 0 || len(ownerID) > 200 {
+		http.NotFound(w, r)
+		return
+	}
+	baseVersion := ""
+	if len(parts) == 2 {
+		baseVersion = parts[1]
+		if !validSnapshotHash(baseVersion) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Node.ReplicaTimeout)
+	defer cancel()
+	checkCtx, cancelCheck := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelCheck()
+	assignment, err := s.owners.Find(checkCtx, string(ownerID))
+	if err != nil {
+		if errors.Is(err, repository.ErrStorageOwnerUnavailable) {
+			http.NotFound(w, r)
+		} else {
+			http.Error(w, "Owner lookup unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	peer := r.Header.Get(middleware.InternalNodeIDHeader)
+	if assignment.NodeID != s.cfg.Node.ID || assignment.ReplicaNodeID != peer {
+		http.Error(w, "Replica assignment mismatch", http.StatusForbidden)
+		return
+	}
+	node, err := s.nodes.Get(checkCtx, peer)
+	if err != nil || node == nil || node.Role != "cluster" {
+		http.Error(w, "Replica node unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	position, err := s.snapshotPosition(checkCtx, string(ownerID), assignment)
+	if err != nil {
+		http.Error(w, "Owner revision unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	version := snapshotVersionV2(string(ownerID), assignment, position)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("ETag", "\""+version+"\"")
+	if baseVersion == version {
+		s.logger.Info("owner replica generation is current",
+			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", position.Sequence), zap.Int64("sequence", position.Sequence),
+			zap.Int64("bytes", 0), zap.Duration("duration", 0), zap.String("mode", "not_modified"),
+			zap.String("result", "not_modified"))
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	cancelCheck()
+	var base *replicaManifest
+	if baseVersion != "" {
+		base, err = readOutgoingManifest(s.directory.Name(), snapshotHash(ownerID), baseVersion)
+		if err != nil || base.OwnerHash != s.ownerPseudonym(string(ownerID)) || base.NodeID != assignment.NodeID ||
+			base.ReplicaNodeID != assignment.ReplicaNodeID || base.Directory != assignment.Directory || base.Epoch != assignment.Epoch {
+			base = nil
+		}
+	}
+	mode := "full"
+	var manifest replicaManifest
+	var payloads map[string]string
+	if base != nil {
+		manifest, payloads, err = s.buildSnapshotManifest(ctx, string(ownerID), assignment, position, base)
+		if err != nil {
+			http.Error(w, "Snapshot manifest unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if manifest.BaseArchiveVersion == base.BaseArchiveVersion {
+			mode = "delta"
+		}
+	}
+	w.Header().Set(replicaModeHeader, mode)
+	if mode == "full" {
+		w.Header().Set("Content-Type", "application/x-tar")
+	} else {
+		w.Header().Set("Content-Type", "application/vnd.warehouse.replica-delta+tar")
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.Node.ReplicaTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		http.Error(w, "Snapshot stream unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Trailer", snapshotDigestHeader)
+	digest := sha256.New()
+	started := time.Now()
+	counter := &replicaCountingWriter{writer: io.MultiWriter(w, digest)}
+	var writeErr error
+	if mode == "full" {
+		manifest, writeErr = s.writeSnapshotWithManifest(ctx, counter, string(ownerID), assignment, position)
+	} else {
+		writeErr = s.writeSnapshotDelta(ctx, counter, assignment, manifest, payloads)
+	}
+	if writeErr != nil {
+		s.logger.Warn("owner replica generation failed", zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", baseSequence(base)), zap.Int64("sequence", position.Sequence),
+			zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(started)), zap.String("mode", mode),
+			zap.String("result", "retry"), zap.Error(writeErr))
+		return
+	}
+	checkCtx, cancelCheck = context.WithTimeout(ctx, 3*time.Second)
+	defer cancelCheck()
+	current, err := s.snapshotPosition(checkCtx, string(ownerID), assignment)
+	if err != nil || current != position {
+		s.logger.Info("owner replica generation discarded because storage changed",
+			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", baseSequence(base)), zap.Int64("sequence", position.Sequence),
+			zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(started)),
+			zap.String("mode", mode), zap.String("result", "discarded"))
+		return
+	}
+	manifestBaseVersion := ""
+	if mode == "delta" {
+		manifestBaseVersion = base.Version
+	}
+	if err := writeOutgoingManifest(s.directory.Name(), snapshotHash(ownerID), manifest, manifestBaseVersion); err != nil {
+		s.logger.Warn("owner replica manifest cache failed", zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+			zap.Int64("base_sequence", baseSequence(base)), zap.Int64("sequence", position.Sequence),
+			zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(started)),
+			zap.String("mode", mode), zap.String("result", "retry"), zap.Error(err))
+		return
+	}
+	s.logger.Info("owner replica generation streamed", zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
+		zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
+		zap.Int64("base_sequence", baseSequence(base)), zap.Int64("sequence", position.Sequence),
+		zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(started)),
+		zap.String("mode", mode), zap.String("result", "streamed"))
+	w.Header().Set(snapshotDigestHeader, hex.EncodeToString(digest.Sum(nil)))
+}
+
+func baseSequence(manifest *replicaManifest) int64 {
+	if manifest == nil {
+		return 0
+	}
+	return manifest.Sequence
+}
+
+func (s *StorageReplica) snapshotPosition(ctx context.Context, ownerID string, assignment repository.StorageOwnerAssignment) (repository.StorageOwnerRevision, error) {
+	release, err := s.owners.PinSnapshot(ctx, ownerID, assignment)
+	if err != nil {
+		return repository.StorageOwnerRevision{}, err
+	}
+	defer release()
+	return s.owners.ReplicaPosition(ctx, ownerID)
+}
+
+func (s *StorageReplica) writeSnapshotDelta(ctx context.Context, out io.Writer, assignment repository.StorageOwnerAssignment,
+	manifest replicaManifest, payloads map[string]string) error {
+	archive := tar.NewWriter(out)
+	data, _, err := marshalSnapshotManifest(manifest)
+	if err != nil {
+		return err
+	}
+	if err := archive.WriteHeader(&tar.Header{Name: "__warehouse_replica__/manifest.json", Mode: 0o600, Typeflag: tar.TypeReg, Size: int64(len(data))}); err != nil {
+		return err
+	}
+	if _, err := archive.Write(data); err != nil {
+		return err
+	}
+	hashes := make([]string, 0, len(payloads))
+	for digest := range payloads {
+		hashes = append(hashes, digest)
+	}
+	sort.Strings(hashes)
+	root, err := os.OpenRoot(s.cfg.WebDAV.Directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, digest := range hashes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		logical := payloads[digest]
+		var source string
+		switch {
+		case strings.HasPrefix(logical, "assets/"):
+			source = filepath.ToSlash(filepath.Join(assignment.Directory, filepath.FromSlash(strings.TrimPrefix(logical, "assets/"))))
+		case strings.HasPrefix(logical, "recycle/"):
+			source = ".recycle/" + strings.TrimPrefix(logical, "recycle/")
+		default:
+			return fmt.Errorf("invalid replica payload path %q", logical)
+		}
+		input, err := root.Open(source)
+		if err != nil {
+			return err
+		}
+		info, err := input.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			_ = input.Close()
+			return fmt.Errorf("invalid replica payload %q", logical)
+		}
+		if err := archive.WriteHeader(&tar.Header{Name: "__warehouse_replica__/blobs/" + digest, Mode: 0o600, Typeflag: tar.TypeReg, Size: info.Size()}); err != nil {
+			_ = input.Close()
+			return err
+		}
+		sum := sha256.New()
+		_, copyErr := io.Copy(archive, io.TeeReader(replicationSourceReader{ctx: ctx, source: input}, sum))
+		closeErr := input.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
+			return err
+		}
+		if hex.EncodeToString(sum.Sum(nil)) != digest {
+			return fmt.Errorf("replica payload changed while generating %q", logical)
+		}
+	}
+	return archive.Close()
 }
 
 func (s *StorageReplica) snapshotRevision(ctx context.Context, ownerID string, assignment repository.StorageOwnerAssignment) (string, error) {
@@ -178,9 +469,21 @@ func (s *StorageReplica) syncReplicas(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		err := s.pullSnapshot(ctx, assignment)
 		if err != nil && ctx.Err() == nil {
-			s.logger.Warn("owner replica sync failed", zap.String("owner_id", assignment.OwnerID), zap.Error(err))
+			directory := filepath.Join(s.directory.Name(), snapshotHash([]byte(assignment.OwnerID)))
+			base, _ := replicaManifestCurrent(directory)
+			position, positionErr := s.owners.ReplicaPosition(ctx, assignment.OwnerID)
+			targetSequence := int64(-1)
+			if positionErr == nil {
+				targetSequence = position.Sequence
+			}
+			s.logger.Warn("owner replica sync retry scheduled", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+				zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+				zap.Int64("base_sequence", base.Sequence), zap.Int64("sequence", targetSequence),
+				zap.Int64("bytes", 0), zap.Duration("duration", time.Since(started)),
+				zap.String("mode", "unknown"), zap.String("result", "retry"), zap.Error(err))
 		}
 	}
 }
@@ -188,6 +491,7 @@ func (s *StorageReplica) syncReplicas(ctx context.Context) {
 func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository.StorageReplicaAssignment) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Node.ReplicaTimeout)
 	defer cancel()
+	requestStarted := time.Now()
 	lookupCtx, cancelLookup := context.WithTimeout(ctx, 3*time.Second)
 	node, err := s.nodes.Get(lookupCtx, assignment.NodeID)
 	cancelLookup()
@@ -216,40 +520,167 @@ func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository
 	if err := cleanupSnapshots(directory, current); err != nil {
 		return err
 	}
-	path := StorageReplicaPath + base64.RawURLEncoding.EncodeToString([]byte(assignment.OwnerID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(node.AdvertiseURL, "/")+path, nil)
+	base, baseVersion := replicaManifestCurrent(directory)
+	if baseVersion != "" && (base.BaseArchiveVersion == "" || current != base.BaseArchiveVersion) {
+		if err := removeReplicaManifestPointer(directory); err != nil {
+			return err
+		}
+		base, baseVersion = replicaManifest{}, ""
+	}
+	ownerToken := base64.RawURLEncoding.EncodeToString([]byte(assignment.OwnerID))
+	encoded := ownerToken
+	if baseVersion != "" {
+		encoded += "/" + baseVersion
+	}
+	path := storageReplicaV2Path + encoded
+	resp, counter, err := s.replicaRequest(ctx, node.AdvertiseURL, assignment.OwnerID, path, "")
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		_ = resp.Body.Close()
+		return s.pullLegacySnapshot(ctx, node.AdvertiseURL, assignment, directory, current)
+	}
+	if resp.StatusCode == http.StatusNotModified && baseVersion != "" {
+		_ = resp.Body.Close()
+		s.logger.Info("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+			zap.Int64("base_sequence", base.Sequence), zap.Int64("sequence", base.Sequence),
+			zap.String("mode", "not_modified"), zap.String("result", "not_modified"),
+			zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(requestStarted)))
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return fmt.Errorf("snapshot v2 HTTP status %d", resp.StatusCode)
+	}
+	version, err := responseVersion(resp)
+	if err != nil {
+		_ = resp.Body.Close()
+		return err
+	}
+	mode := resp.Header.Get(replicaModeHeader)
+	started := time.Now()
+	if err := s.receiveSnapshotV2(ctx, resp, assignment, directory, baseVersion, version, mode); err != nil {
+		s.logger.Warn("owner replica transfer rejected", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+			zap.Int64("base_sequence", base.Sequence), zap.Int64("bytes", counter.bytes),
+			zap.Duration("duration", time.Since(started)), zap.String("mode", mode),
+			zap.String("result", "retry"), zap.Error(err))
+		_ = resp.Body.Close()
+		if mode != "delta" {
+			return fmt.Errorf("receive %s snapshot: %w", mode, err)
+		}
+		// A bad delta base or a locally missing blob is repaired by a full
+		// snapshot. The current v2 pointer remains unchanged until publication.
+		return s.pullFullSnapshotV2(ctx, node.AdvertiseURL, assignment, directory)
+	}
+	_ = resp.Body.Close()
+	s.logger.Info("owner replica snapshot published", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+		zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+		zap.Int64("epoch", assignment.Epoch), zap.Int64("base_sequence", base.Sequence), zap.Int64("sequence", manifestSequence(directory, version)),
+		zap.String("version", version), zap.String("mode", mode), zap.Int64("bytes", counter.bytes),
+		zap.Duration("duration", time.Since(started)), zap.String("result", "success"))
+	return cleanupReplicaManifests(directory, version)
+}
+
+func (s *StorageReplica) replicaRequest(ctx context.Context, advertiseURL, ownerID, requestPath, etag string) (*http.Response, *replicaCountingReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(advertiseURL, "/")+requestPath, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	req.Header.Set(middleware.InternalNodeIDHeader, s.cfg.Node.ID)
 	req.Header.Set(middleware.InternalTimestampHeader, timestamp)
-	req.Header.Set(middleware.InternalSignatureHeader, middleware.SignInternalRequest(req.Method, path, s.cfg.Node.ID, timestamp, "", s.cfg.Node.ForwardingSecret))
-	// Archives created before checksum persistence are refreshed once.
-	if current != "" && readSnapshotChecksum(directory, current) != "" {
-		req.Header.Set("If-None-Match", "\""+current+"\"")
+	req.Header.Set(middleware.InternalSignatureHeader, middleware.SignInternalRequest(req.Method, requestPath, s.cfg.Node.ID, timestamp, "", s.cfg.Node.ForwardingSecret))
+	if etag != "" {
+		req.Header.Set("If-None-Match", "\""+etag+"\"")
 	}
 	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	counter := &replicaCountingReadCloser{ReadCloser: resp.Body}
+	resp.Body = counter
+	return resp, counter, nil
+}
+
+func responseVersion(resp *http.Response) (string, error) {
+	etag := resp.Header.Get("ETag")
+	version := strings.Trim(etag, "\"")
+	if etag != "\""+version+"\"" || !validSnapshotHash(version) {
+		return "", errors.New("invalid snapshot ETag")
+	}
+	return version, nil
+}
+
+func manifestSequence(directory, version string) int64 {
+	manifest, err := readSnapshotManifest(directory, version)
+	if err != nil {
+		return 0
+	}
+	return manifest.Sequence
+}
+
+func (s *StorageReplica) pullFullSnapshotV2(ctx context.Context, advertiseURL string, assignment repository.StorageReplicaAssignment, directory string) error {
+	started := time.Now()
+	path := storageReplicaV2Path + base64.RawURLEncoding.EncodeToString([]byte(assignment.OwnerID))
+	resp, counter, err := s.replicaRequest(ctx, advertiseURL, assignment.OwnerID, path, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(replicaModeHeader) != "full" {
+		return fmt.Errorf("full snapshot v2 HTTP status %d", resp.StatusCode)
+	}
+	version, err := responseVersion(resp)
+	if err != nil {
+		return err
+	}
+	if err := s.receiveSnapshotV2(ctx, resp, assignment, directory, "", version, "full"); err != nil {
+		return err
+	}
+	s.logger.Info("owner replica snapshot rebuilt", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+		zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+		zap.Int64("epoch", assignment.Epoch), zap.Int64("base_sequence", 0), zap.Int64("sequence", manifestSequence(directory, version)),
+		zap.String("version", version), zap.String("mode", "full"), zap.Int64("bytes", counter.bytes),
+		zap.Duration("duration", time.Since(started)), zap.String("result", "success"))
+	return nil
+}
+
+func (s *StorageReplica) pullLegacySnapshot(ctx context.Context, advertiseURL string, assignment repository.StorageReplicaAssignment,
+	directory, current string) error {
+	started := time.Now()
+	path := StorageReplicaPath + base64.RawURLEncoding.EncodeToString([]byte(assignment.OwnerID))
+	resp, counter, err := s.replicaRequest(ctx, advertiseURL, assignment.OwnerID, path, current)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && current != "" {
+		s.logger.Info("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
+			zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_not_modified"),
+			zap.String("result", "not_modified"))
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("snapshot HTTP status %d", resp.StatusCode)
 	}
-	etag := resp.Header.Get("ETag")
-	version := strings.Trim(etag, "\"")
-	if etag != "\""+version+"\"" || !validSnapshotHash(version) {
-		return fmt.Errorf("invalid snapshot ETag")
+	version, err := responseVersion(resp)
+	if err != nil {
+		return err
 	}
 	if err := s.receiveSnapshot(ctx, resp, assignment, directory, version); err != nil {
 		return err
 	}
-	s.logger.Info("owner replica snapshot published", zap.String("owner_id", assignment.OwnerID),
-		zap.Int64("epoch", assignment.Epoch), zap.String("version", version))
+	position, _ := s.owners.ReplicaPosition(ctx, assignment.OwnerID)
+	s.logger.Info("owner replica snapshot published", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+		zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+		zap.Int64("epoch", assignment.Epoch), zap.Int64("base_sequence", 0), zap.Int64("sequence", position.Sequence),
+		zap.String("version", version), zap.String("mode", "legacy_full"), zap.Int64("bytes", counter.bytes),
+		zap.Duration("duration", time.Since(started)), zap.String("result", "success"))
 	return cleanupSnapshots(directory, version)
 }
 
@@ -289,7 +720,10 @@ func (s *StorageReplica) receiveSnapshot(ctx context.Context, resp *http.Respons
 	if err := atomicfile.WriteAll(filepath.Join(directory, version+".sha256"), strings.NewReader(checksum+"\n"), 0o600); err != nil {
 		return err
 	}
-	return atomicfile.WriteAll(filepath.Join(directory, "current"), strings.NewReader(version+"\n"), 0o600)
+	if err := atomicfile.WriteAll(filepath.Join(directory, "current"), strings.NewReader(version+"\n"), 0o600); err != nil {
+		return err
+	}
+	return removeReplicaManifestPointer(directory)
 }
 
 func readSnapshotChecksum(dir, version string) string {
@@ -310,6 +744,32 @@ func snapshotVersion(ownerID string, assignment repository.StorageOwnerAssignmen
 func snapshotHash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// ownerPseudonym uses the cluster forwarding secret so low-entropy owner IDs
+// cannot be recovered by enumerating unkeyed hashes from logs or manifests.
+func ownerPseudonym(secret, ownerID string) string {
+	if secret == "" || ownerID == "" {
+		return "unavailable"
+	}
+	hash := hmac.New(sha256.New, []byte(secret))
+	_, _ = hash.Write([]byte(ownerID))
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (s *StorageReplica) ownerPseudonym(ownerID string) string {
+	if s == nil || s.cfg == nil {
+		return "unavailable"
+	}
+	return ownerPseudonym(s.cfg.Node.ForwardingSecret, ownerID)
+}
+
+func (s *StorageReplica) ownerLogPseudonym(ownerID string) string {
+	value := s.ownerPseudonym(ownerID)
+	if len(value) > 16 {
+		return value[:16]
+	}
+	return value
 }
 
 func validSnapshotHash(value string) bool {

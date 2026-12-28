@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -59,9 +60,14 @@ func CheckStorageReplicas(ctx context.Context, cfg *config.Config, owners replic
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		key := snapshotHash([]byte(id))
-		version := snapshotVersion(id, entry.StorageOwnerAssignment, entry.Revision)
-		issue, n := checkPublishedReplica(ctx, filepath.Join(root, key), version, checksum, mibPerSecond, buf)
+		key := ownerPseudonym(cfg.Node.ForwardingSecret, id)
+		directory := filepath.Join(root, snapshotHash([]byte(id)))
+		version := snapshotVersionV2(id, entry.StorageOwnerAssignment, repository.StorageOwnerRevision{Revision: entry.Revision, Sequence: entry.Sequence})
+		issue, n := checkPublishedReplicaV2(ctx, directory, entry, ownerPseudonym(cfg.Node.ForwardingSecret, id), version, checksum, mibPerSecond, buf)
+		if issue == "no_v2_manifest" {
+			version = snapshotVersion(id, entry.StorageOwnerAssignment, entry.Revision)
+			issue, n = checkPublishedReplica(ctx, directory, version, checksum, mibPerSecond, buf)
+		}
 		result.BytesRead += n
 		if issue != "" {
 			result.Issues[key] = issue
@@ -76,7 +82,7 @@ func CheckStorageReplicas(ctx context.Context, cfg *config.Config, owners replic
 	}
 	result.ClusterUnavailable = max(unavailable, result.ClusterUnavailable)
 	for id, entry := range inventory {
-		key := snapshotHash([]byte(id))
+		key := ownerPseudonym(cfg.Node.ForwardingSecret, id)
 		current, ok := latest[id]
 		if !ok || current != entry {
 			result.Issues[key] = "changed_during_scan"
@@ -89,10 +95,103 @@ func CheckStorageReplicas(ctx context.Context, cfg *config.Config, owners replic
 	}
 	for id := range latest {
 		if _, ok := inventory[id]; !ok {
-			result.Issues[snapshotHash([]byte(id))] = "changed_during_scan"
+			result.Issues[ownerPseudonym(cfg.Node.ForwardingSecret, id)] = "changed_during_scan"
 		}
 	}
 	return result, nil
+}
+
+func checkPublishedReplicaV2(ctx context.Context, directory string, entry repository.ReplicaAuditEntry, ownerHash, expected string,
+	checksum bool, mibPerSecond int, buf []byte) (string, int64) {
+	if !privateSnapshotDirectory(directory) {
+		return "missing_or_unsafe_directory", 0
+	}
+	pointer := filepath.Join(directory, "current.v2")
+	if _, err := os.Lstat(pointer); errors.Is(err, os.ErrNotExist) {
+		return "no_v2_manifest", 0
+	}
+	version := auditSnapshotHash(pointer)
+	if version == "" {
+		return "invalid_v2_pointer", 0
+	}
+	if version != expected {
+		return "stale", 0
+	}
+	manifest, err := readSnapshotManifest(directory, version)
+	if err != nil {
+		return "invalid_manifest", 0
+	}
+	if manifest.OwnerHash != ownerHash || manifest.NodeID != entry.NodeID || manifest.ReplicaNodeID != entry.ReplicaNodeID ||
+		manifest.Directory != entry.Directory || manifest.Epoch != entry.Epoch || manifest.Sequence != entry.Sequence ||
+		manifest.Revision != entry.Revision || manifest.Sequence < 0 {
+		return "manifest_assignment_mismatch", 0
+	}
+	if strings.TrimSpace(readPointer(filepath.Join(directory, "current"))) != manifest.BaseArchiveVersion {
+		return "missing_base_archive", 0
+	}
+	archiveIssue, bytesRead := checkPublishedReplica(ctx, directory, manifest.BaseArchiveVersion, checksum, mibPerSecond, buf)
+	if archiveIssue != "" {
+		return "base_" + archiveIssue, bytesRead
+	}
+	blobSizes := make(map[string]int64)
+	for _, item := range manifest.Entries {
+		if item.Type != "file" || item.Storage != "blob" {
+			continue
+		}
+		blobSizes[item.SHA256] = item.Size
+	}
+	for digest, size := range blobSizes {
+		if err := ctx.Err(); err != nil {
+			return "cancelled", bytesRead
+		}
+		file := manifestBlobPath(directory, digest)
+		info, err := os.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+			return "missing_or_invalid_blob", bytesRead
+		}
+		if checksum {
+			read, ok := verifyReplicaFileChecksum(ctx, file, digest, mibPerSecond, buf)
+			bytesRead += read
+			if !ok {
+				return "blob_checksum_mismatch", bytesRead
+			}
+		}
+	}
+	return "", bytesRead
+}
+
+func verifyReplicaFileChecksum(ctx context.Context, file, expected string, mibPerSecond int, buf []byte) (int64, bool) {
+	input, err := os.Open(file)
+	if err != nil {
+		return 0, false
+	}
+	defer input.Close()
+	h := sha256.New()
+	start := time.Now()
+	var total int64
+	for {
+		if ctx.Err() != nil {
+			return total, false
+		}
+		n, readErr := input.Read(buf)
+		_, _ = h.Write(buf[:n])
+		total += int64(n)
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return total, false
+		}
+		elapsed := time.Duration(float64(total) * float64(time.Second) / (float64(mibPerSecond) * (1 << 20)))
+		if delay := elapsed - time.Since(start); delay > 0 {
+			select {
+			case <-ctx.Done():
+				return total, false
+			case <-time.After(delay):
+			}
+		}
+	}
+	return total, hex.EncodeToString(h.Sum(nil)) == expected
 }
 
 func privateSnapshotDirectory(dir string) bool {

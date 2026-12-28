@@ -23,6 +23,11 @@ type StorageReplicaAssignment struct {
 	OwnerID string
 }
 
+type StorageOwnerRevision struct {
+	Revision string
+	Sequence int64
+}
+
 type PostgresStorageOwnerRepository struct {
 	db     *sql.DB
 	lockDB *sql.DB
@@ -66,20 +71,27 @@ func (r *PostgresStorageOwnerRepository) ListReplicaAssignments(ctx context.Cont
 	return assignments, rows.Err()
 }
 
-// ReplicaRevision is read after pinning the assignment, so a writer cannot
-// advance the revision or change files during snapshot generation.
-func (r *PostgresStorageOwnerRepository) ReplicaRevision(ctx context.Context, ownerID string) (string, error) {
-	var revision string
-	err := r.db.QueryRowContext(ctx, `SELECT revision FROM cluster_storage_revisions WHERE owner_user_id = $1`, ownerID).Scan(&revision)
+// ReplicaPosition is read after pinning the assignment, so a writer cannot
+// advance the generation or change files during snapshot generation.
+func (r *PostgresStorageOwnerRepository) ReplicaPosition(ctx context.Context, ownerID string) (StorageOwnerRevision, error) {
+	var position StorageOwnerRevision
+	err := r.db.QueryRowContext(ctx, `SELECT revision, sequence FROM cluster_storage_revisions WHERE owner_user_id = $1`, ownerID).
+		Scan(&position.Revision, &position.Sequence)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return StorageOwnerRevision{}, nil
 	}
-	return revision, err
+	return position, err
+}
+
+// ReplicaRevision is kept for callers that only need the legacy revision token.
+func (r *PostgresStorageOwnerRepository) ReplicaRevision(ctx context.Context, ownerID string) (string, error) {
+	position, err := r.ReplicaPosition(ctx, ownerID)
+	return position.Revision, err
 }
 
 // PromoteReplica publishes the new assignment only after restore succeeds.
 // The caller fences the source and runs restore on the offline target.
-func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, ownerID, source, target string, epoch int64, restore func(StorageOwnerAssignment, string, int64) error) error {
+func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, ownerID, source, target string, epoch int64, restore func(StorageOwnerAssignment, string, int64, int64) error) error {
 	tx, err := r.lockDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -88,6 +100,7 @@ func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, own
 	var assignment StorageOwnerAssignment
 	var usedSpace int64
 	var revision string
+	var sequence int64
 	err = tx.QueryRowContext(ctx, `SELECT `+storageOwnerColumns+`, users.used_space
 		FROM cluster_storage_owners AS owners JOIN users ON users.id = owners.owner_user_id
 		WHERE owners.owner_user_id = $1 AND owners.directory = users.directory
@@ -103,11 +116,12 @@ func (r *PostgresStorageOwnerRepository) PromoteReplica(ctx context.Context, own
 	}
 	// Read the revision in a fresh statement after acquiring the owner lock.
 	// The revision is committed separately before each source write.
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM cluster_storage_revisions WHERE owner_user_id = $1), '')`, ownerID).Scan(&revision)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM cluster_storage_revisions WHERE owner_user_id = $1), ''),
+		COALESCE((SELECT sequence FROM cluster_storage_revisions WHERE owner_user_id = $1), 0)`, ownerID).Scan(&revision, &sequence)
 	if err != nil {
 		return err
 	}
-	if err := restore(assignment, revision, usedSpace); err != nil {
+	if err := restore(assignment, revision, sequence, usedSpace); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE cluster_storage_owners
@@ -167,8 +181,9 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 	if write && current.ReplicaNodeID != "" {
 		// Persist the change marker before any filesystem mutation. A crash or
 		// a failed handler can leave a newer marker, but cannot hide a change.
-		_, err := r.db.ExecContext(ctx, `INSERT INTO cluster_storage_revisions(owner_user_id, revision)
-			VALUES ($1, $2) ON CONFLICT (owner_user_id) DO UPDATE SET revision = EXCLUDED.revision`, ownerID, uuid.NewString())
+		_, err := r.db.ExecContext(ctx, `INSERT INTO cluster_storage_revisions(owner_user_id, revision, sequence)
+			VALUES ($1, $2, 1) ON CONFLICT (owner_user_id) DO UPDATE
+			SET revision = EXCLUDED.revision, sequence = cluster_storage_revisions.sequence + 1`, ownerID, uuid.NewString())
 		if err != nil {
 			release()
 			return nil, err
@@ -182,6 +197,7 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 type ReplicaAuditEntry struct {
 	StorageReplicaAssignment
 	Revision string
+	Sequence int64
 }
 
 func (r *PostgresStorageOwnerRepository) ReplicaAuditInventory(ctx context.Context, nodeID string) (map[string]ReplicaAuditEntry, int, error) {
@@ -189,7 +205,7 @@ func (r *PostgresStorageOwnerRepository) ReplicaAuditInventory(ctx context.Conte
 	defer cancel()
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT u.id, COALESCE(o.node_id, ''), COALESCE(o.epoch, 0), u.directory,
-			COALESCE(o.replica_node_id, ''), COALESCE(r.revision, ''),
+			COALESCE(o.replica_node_id, ''), COALESCE(r.revision, ''), COALESCE(r.sequence, 0),
 			(o.replica_node_id IS NULL OR o.frozen OR o.directory <> u.directory)
 		FROM users u
 		LEFT JOIN cluster_storage_owners o ON o.owner_user_id = u.id
@@ -204,7 +220,7 @@ func (r *PostgresStorageOwnerRepository) ReplicaAuditInventory(ctx context.Conte
 	for rows.Next() {
 		var entry ReplicaAuditEntry
 		var invalid bool
-		if err := rows.Scan(&entry.OwnerID, &entry.NodeID, &entry.Epoch, &entry.Directory, &entry.ReplicaNodeID, &entry.Revision, &invalid); err != nil {
+		if err := rows.Scan(&entry.OwnerID, &entry.NodeID, &entry.Epoch, &entry.Directory, &entry.ReplicaNodeID, &entry.Revision, &entry.Sequence, &invalid); err != nil {
 			return nil, 0, err
 		}
 		if invalid {
