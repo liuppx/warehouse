@@ -12,6 +12,7 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | 让 Knowledge、Skill 或模型客户端访问资产 | [Knowledge 数据接入](integrations/Knowledge数据接入.md)或[大模型接入规范](integrations/大模型接入规范.md) → [资产 Tool 契约](integrations/资产Tool契约.md) → [Tool 凭证与授权](identity/Tool凭证与授权方案.md) |
 | 让社区应用从产品内发起 Warehouse 资产授权 | [社区应用授权 API 契约](integrations/应用授权API契约.md) |
 | 确认生产拓扑、安装、升级或排查故障 | [部署架构](architecture/部署架构.md) → [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
+| 评估公网入口故障与高可用方案 | [VIP 切换示例](architecture/部署架构.md#虚拟-ip-如何切换) → [双入口高可用部署图](architecture/部署架构.md#目标入口高可用拓扑) → [隔离演练结果](architecture/部署架构.md#隔离演练结果) |
 | 了解当前集群拓扑或评审后续能力 | [部署架构](architecture/部署架构.md#本地盘集群拓扑) → [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群部署操作](operations/部署手册.md#本地盘集群部署) → [平台能力演进](architecture/演进/平台能力演进.md) |
 
 ## 目录与权威来源
