@@ -59,6 +59,7 @@ quota:
   auto_reconcile_interval: 6h   # 单机模式的自动对账周期；集群模式停用该全盘扫描
   auto_reconcile_batch_size: 100 # 每批扫描用户数；用于控制单轮对账资源占用
   auto_reconcile_batch_pause: 0s # 批间暂停；0 表示不额外暂停
+  notification_check_interval: 5m # 单机与集群均按数据库用量检查告警，与磁盘对账独立
   notification_threshold_percent: 80 # 用户额度使用率达到该百分比后生成站内通知并触发 Node 邮件通知
                                 # 对账口径 = 用户目录实际文件大小 + recycle_items 中该用户回收站记录大小
                                 # 建议：单机或小规模先用 6h；用户量较大时再按负载调大

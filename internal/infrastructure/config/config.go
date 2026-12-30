@@ -80,6 +80,7 @@ type QuotaConfig struct {
 	AutoReconcileInterval        time.Duration `yaml:"auto_reconcile_interval"`
 	AutoReconcileBatchSize       int           `yaml:"auto_reconcile_batch_size"`
 	AutoReconcileBatchPause      time.Duration `yaml:"auto_reconcile_batch_pause"`
+	NotificationCheckInterval    time.Duration `yaml:"notification_check_interval"`
 	NotificationThresholdPercent float64       `yaml:"notification_threshold_percent"`
 }
 
@@ -236,6 +237,7 @@ func DefaultConfig() *Config {
 			AutoReconcileBatchSize:       100,
 			AutoReconcileBatchPause:      0,
 			NotificationThresholdPercent: 80,
+			NotificationCheckInterval:    5 * time.Minute,
 		},
 		S3: S3Config{
 			Enabled:         false,

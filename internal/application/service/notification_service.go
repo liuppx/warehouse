@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
+	"github.com/google/uuid"
 	"github.com/yeying-community/warehouse/internal/domain/group"
 	"github.com/yeying-community/warehouse/internal/domain/notification"
 	"github.com/yeying-community/warehouse/internal/domain/user"
@@ -18,7 +18,7 @@ type NotificationService struct {
 	repo                 repository.NotificationRepository
 	userRepo             user.Repository
 	groupRepo            repository.GroupRepository
-	emailPublisher       NotificationEmailPublisher
+	emailEnabled         bool
 	quotaEmailTemplateID string
 	quotaWarnThreshold   float64
 	logger               *zap.Logger
@@ -28,22 +28,7 @@ type NotificationEmailPublisher interface {
 	PublishNotification(ctx context.Context, event NotificationEmailEvent) error
 }
 
-type NotificationEmailEvent struct {
-	EventID       string
-	Type          string
-	Source        string
-	Channels      []string
-	Recipients    []string
-	Title         string
-	Body          string
-	Level         string
-	SubjectType   string
-	SubjectID     string
-	Actor         string
-	Payload       map[string]any
-	Persist       bool
-	EmailRequired bool
-}
+type NotificationEmailEvent = notification.EmailEvent
 
 type AnnouncementInput struct {
 	RecipientRole   string
@@ -71,11 +56,11 @@ func (s *NotificationService) SetGroupRepository(groupRepo repository.GroupRepos
 	s.groupRepo = groupRepo
 }
 
-func (s *NotificationService) SetEmailPublisher(emailPublisher NotificationEmailPublisher) {
+func (s *NotificationService) SetQuotaEmailEnabled(enabled bool) {
 	if s == nil {
 		return
 	}
-	s.emailPublisher = emailPublisher
+	s.emailEnabled = enabled
 }
 
 func (s *NotificationService) SetQuotaEmailTemplateID(templateID string) {
@@ -516,54 +501,59 @@ func groupInviteActionURL(memberID string) string {
 	return "#group-invite:" + strings.TrimSpace(memberID)
 }
 
-func (s *NotificationService) EnsureUserQuotaNotification(ctx context.Context, u *user.User, quotaValue, used int64) error {
-	if s == nil || s.repo == nil || u == nil || quotaValue <= 0 {
-		return nil
+// EnsureUserQuotaNotification re-reads the account under a short transaction.
+// An old HTTP response or a delayed worker must never roll an episode back.
+func (s *NotificationService) EnsureUserQuotaNotification(ctx context.Context, userID string) error {
+	return s.repo.SyncQuota(ctx, userID, s.planQuota)
+}
+
+func (s *NotificationService) quotaSeverity(u *user.User) string {
+	if u.Quota <= 0 {
+		return ""
 	}
-	percent := float64(used) / float64(quotaValue) * 100
-	if percent < s.quotaNotificationThreshold() {
-		if err := s.repo.DismissByActionURLForUser(ctx, u.ID, quotaActionURL()); err != nil {
-			return err
-		}
-		return nil
+	if u.UsedSpace >= u.Quota {
+		return notification.SeverityError
 	}
-	severity := notification.SeverityWarning
-	title := "存储额度接近上限"
-	if percent >= 100 {
-		severity = notification.SeverityError
-		title = "存储额度已超额"
+	if float64(u.UsedSpace)/float64(u.Quota)*100 >= s.quotaNotificationThreshold() {
+		return notification.SeverityWarning
 	}
-	active, err := s.repo.FindActiveForUserByTypeSeverityAction(ctx, u.ID, notification.TypeQuota, severity, quotaActionURL())
-	if err != nil {
-		return err
+	return ""
+}
+
+func (s *NotificationService) planQuota(state repository.QuotaState) repository.QuotaPlan {
+	u := state.User
+	severity := s.quotaSeverity(u)
+	if severity == "" {
+		return repository.QuotaPlan{}
 	}
-	isNewEpisode := active == nil
-	dedupeKey := ""
-	if active != nil {
-		dedupeKey = active.DedupeKey
-	} else {
-		if err := s.repo.DismissByActionURLForUser(ctx, u.ID, quotaActionURL()); err != nil {
-			return err
-		}
-		dedupeKey = newQuotaNotificationDedupeKey(u.ID, severity)
+	percent := float64(u.UsedSpace) / float64(u.Quota) * 100
+	title, adminTitle := "存储额度接近上限", "用户额度接近上限"
+	if severity == notification.SeverityError {
+		title, adminTitle = "存储额度已超额", "用户额度已超额"
 	}
-	input := notification.CreateInput{
-		RecipientUserID: u.ID,
-		RecipientRole:   notification.RecipientRoleUser,
-		Type:            notification.TypeQuota,
-		Title:           title,
-		Content:         fmt.Sprintf("当前已使用 %.2f%%，请清理文件或联系管理员调整额度。", percent),
-		Severity:        severity,
-		ActionURL:       quotaActionURL(),
-		DedupeKey:       dedupeKey,
+	key := state.Key
+	fresh := key == "" || state.Severity != severity
+	if fresh {
+		key = newQuotaNotificationDedupeKey(u.ID, severity)
 	}
-	if err := s.upsertForUserIfEnabled(ctx, u.ID, input); err != nil {
-		return err
+	in := notification.CreateInput{
+		RecipientUserID: u.ID, RecipientRole: notification.RecipientRoleUser,
+		Type: notification.TypeQuota, Title: title,
+		Content:  fmt.Sprintf("当前已使用 %.2f%%，请清理文件或联系管理员调整额度。", percent),
+		Severity: severity, ActionURL: quotaActionURL(), DedupeKey: key,
 	}
-	if isNewEpisode {
-		s.publishQuotaEmail(ctx, u, input, quotaValue, used)
+	plan := repository.QuotaPlan{Key: key, Admin: notification.New(notification.CreateInput{
+		RecipientRole: notification.RecipientRoleAdmin, Type: notification.TypeQuota,
+		Title: adminTitle, Content: fmt.Sprintf("用户 %s 当前已使用 %.2f%%。", u.Username, percent),
+		Severity: severity, ActionURL: "#admin-quota", DedupeKey: strings.Replace(key, "quota:user:", "quota:admin:", 1),
+	})}
+	if state.InboxEnabled {
+		plan.Inbox = notification.New(in)
 	}
-	return nil
+	if fresh && s.emailEnabled && quotaEmailSubject(u) != "" {
+		plan.Email = s.quotaEmail(u, in, u.Quota, u.UsedSpace)
+	}
+	return plan
 }
 
 func quotaActionURL() string {
@@ -571,7 +561,7 @@ func quotaActionURL() string {
 }
 
 func newQuotaNotificationDedupeKey(userID, severity string) string {
-	return fmt.Sprintf("quota:user:%s:%s:%s", strings.TrimSpace(userID), strings.TrimSpace(severity), time.Now().UTC().Format("20060102150405.000000000"))
+	return fmt.Sprintf("quota:user:%s:%s:%s", strings.TrimSpace(userID), strings.TrimSpace(severity), uuid.NewString())
 }
 
 func quotaEmailEventID(dedupeKey string) string {
@@ -589,14 +579,8 @@ func (s *NotificationService) quotaNotificationThreshold() float64 {
 	return s.quotaWarnThreshold
 }
 
-func (s *NotificationService) publishQuotaEmail(ctx context.Context, u *user.User, input notification.CreateInput, quotaValue, used int64) {
-	if s == nil || s.emailPublisher == nil || u == nil {
-		return
-	}
+func (s *NotificationService) quotaEmail(u *user.User, input notification.CreateInput, quotaValue, used int64) *notification.EmailEvent {
 	recipient := quotaEmailSubject(u)
-	if recipient == "" {
-		return
-	}
 	remaining := quotaValue - used
 	if remaining < 0 {
 		remaining = 0
@@ -620,7 +604,7 @@ func (s *NotificationService) publishQuotaEmail(ctx context.Context, u *user.Use
 		"usedStorageBytes":  used,
 		"storageQuotaBytes": quotaValue,
 	}
-	if err := s.emailPublisher.PublishNotification(ctx, NotificationEmailEvent{
+	return &notification.EmailEvent{
 		EventID:       quotaEmailEventID(input.DedupeKey),
 		Type:          "warehouse.storage.quota.warning",
 		Source:        "warehouse",
@@ -634,8 +618,6 @@ func (s *NotificationService) publishQuotaEmail(ctx context.Context, u *user.Use
 		Payload:       payload,
 		Persist:       true,
 		EmailRequired: true,
-	}); err != nil && s.logger != nil {
-		s.logger.Warn("failed to publish quota email notification to node", zap.String("user_id", u.ID), zap.Error(err))
 	}
 }
 
@@ -667,43 +649,6 @@ func quotaEmailSubject(u *user.User) string {
 		return did
 	}
 	return strings.ToLower(strings.TrimSpace(u.WalletAddress))
-}
-
-func (s *NotificationService) EnsureAdminQuotaNotifications(ctx context.Context) error {
-	if s == nil || s.repo == nil || s.userRepo == nil {
-		return nil
-	}
-	users, err := s.userRepo.List(ctx)
-	if err != nil {
-		return err
-	}
-	for _, u := range users {
-		if u == nil || u.Quota <= 0 {
-			continue
-		}
-		percent := float64(u.UsedSpace) / float64(u.Quota) * 100
-		if percent < s.quotaNotificationThreshold() {
-			continue
-		}
-		severity := notification.SeverityWarning
-		title := "用户额度接近上限"
-		if percent >= 100 {
-			severity = notification.SeverityError
-			title = "用户额度已超额"
-		}
-		if err := s.upsert(ctx, notification.CreateInput{
-			RecipientRole: notification.RecipientRoleAdmin,
-			Type:          notification.TypeQuota,
-			Title:         title,
-			Content:       fmt.Sprintf("用户 %s 当前已使用 %.2f%%。", u.Username, percent),
-			Severity:      severity,
-			ActionURL:     "#admin-quota",
-			DedupeKey:     fmt.Sprintf("quota:admin:%s:%s", u.ID, severity),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *NotificationService) createForUserIfEnabled(ctx context.Context, userID string, input notification.CreateInput) error {

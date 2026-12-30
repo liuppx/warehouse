@@ -247,3 +247,15 @@ func TestReadOnlyChecksDoNotCreateStorageDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestQuotaNotificationScheduleIndependentOfReconciliation(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Quota.NotificationCheckInterval != 5*time.Minute {
+		t.Fatalf("unexpected default: %v", cfg.Quota.NotificationCheckInterval)
+	}
+	cfg.Quota.AutoReconcileEnabled = false
+	cfg.Quota.NotificationCheckInterval = 0
+	if NewLoader().validateQuota(cfg) == nil {
+		t.Fatal("zero notification interval must fail even with disk reconciliation off")
+	}
+}
