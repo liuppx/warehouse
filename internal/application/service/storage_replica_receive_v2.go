@@ -24,6 +24,8 @@ const replicaDeltaManifestPath = "__warehouse_replica__/manifest.json"
 const replicaDeltaBlobPrefix = "__warehouse_replica__/blobs/"
 const maxReplicaManifestBytes = 256 << 20
 
+var errDeltaUnconfirmed = errors.New("delta checksum missing")
+
 func (s *StorageReplica) receiveSnapshotV2(ctx context.Context, resp *http.Response, assignment repository.StorageReplicaAssignment,
 	directory, baseVersion, version, mode string) error {
 	if mode == "full" {
@@ -266,8 +268,11 @@ func (s *StorageReplica) receiveDeltaSnapshotV2(ctx context.Context, resp *http.
 		return err
 	}
 	checksum := hex.EncodeToString(digest.Sum(nil))
+	if resp.Trailer.Get(snapshotDigestHeader) == "" {
+		return errDeltaUnconfirmed
+	}
 	if checksum != resp.Trailer.Get(snapshotDigestHeader) {
-		return errors.New("delta checksum missing or invalid")
+		return errors.New("delta checksum invalid")
 	}
 	for blob, size := range targetSizes {
 		file := manifestBlobPath(directory, blob)

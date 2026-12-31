@@ -466,6 +466,8 @@ type replicaSourceRetry struct {
 	delay time.Duration
 }
 
+var errDeltaDeferred = errors.New("delta deferred until next sync")
+
 func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]replicaSourceRetry, round time.Time) {
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	assignments, err := s.owners.ListReplicaAssignments(lookupCtx, s.cfg.Node.ID)
@@ -522,7 +524,7 @@ func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]re
 				zap.String("target_node", s.cfg.Node.ID), zap.Int("pending_owners", remaining[source]))
 		}
 		remaining[source]--
-		if err != nil {
+		if err != nil && !errors.Is(err, errDeltaDeferred) {
 			directory := filepath.Join(s.directory.Name(), snapshotHash([]byte(assignment.OwnerID)))
 			base, _ := replicaManifestCurrent(directory)
 			position, positionErr := s.owners.ReplicaPosition(ctx, assignment.OwnerID)
@@ -648,12 +650,30 @@ func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository
 	mode := resp.Header.Get(replicaModeHeader)
 	started := time.Now()
 	if err := s.receiveSnapshotV2(ctx, resp, assignment, directory, baseVersion, version, mode); err != nil {
+		_ = resp.Body.Close()
+		if mode == "delta" {
+			// A concurrent write can invalidate an otherwise healthy delta.
+			// Keep the published base and retry from it on the next pass.
+			checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			current, checkErr := s.snapshotPosition(checkCtx, assignment.OwnerID, assignment.StorageOwnerAssignment)
+			cancel()
+			if checkErr != nil {
+				return fmt.Errorf("recheck rejected delta before rebuild: %w", checkErr)
+			}
+			if snapshotVersionV2(assignment.OwnerID, assignment.StorageOwnerAssignment, current) != version || errors.Is(err, errDeltaUnconfirmed) {
+				s.logger.Info("owner replica delta deferred", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+					zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
+					zap.Int64("base_sequence", base.Sequence), zap.Int64("sequence", current.Sequence),
+					zap.Int64("bytes", counter.bytes), zap.Duration("duration", time.Since(started)),
+					zap.String("mode", mode), zap.String("result", "deferred"), zap.Error(err))
+				return fmt.Errorf("%w: %w", errDeltaDeferred, err)
+			}
+		}
 		s.logger.Warn("owner replica transfer rejected", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
 			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
 			zap.Int64("base_sequence", base.Sequence), zap.Int64("bytes", counter.bytes),
 			zap.Duration("duration", time.Since(started)), zap.String("mode", mode),
 			zap.String("result", "retry"), zap.Error(err))
-		_ = resp.Body.Close()
 		if mode != "delta" {
 			return fmt.Errorf("receive %s snapshot: %w", mode, err)
 		}
