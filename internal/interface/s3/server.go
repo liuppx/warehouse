@@ -86,6 +86,20 @@ func (s *Server) ServeObjectRequest(w http.ResponseWriter, req *http.Request) {
 		s.writeError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		return
 	}
+	var owner *user.User
+	if s.users != nil {
+		owner, err = s.users.FindByID(req.Context(), credential.OwnerUserID)
+		if err != nil || !owner.Enabled() {
+			s.writeError(w, http.StatusForbidden, "AccessDenied", "credential owner unavailable")
+			return
+		}
+	}
+	middleware.TrackActivity(w, req, s.users, credential.OwnerUserID, s.logger, true, func(w http.ResponseWriter, req *http.Request) {
+		s.serveAuthenticated(w, req, local, credential, owner)
+	})
+}
+
+func (s *Server) serveAuthenticated(w http.ResponseWriter, req, local *http.Request, credential *s3credential.Credential, owner *user.User) {
 	if req.URL.Path == "/" || req.URL.Path == "" {
 		s.handleListBuckets(w, credential)
 		return
@@ -112,7 +126,7 @@ func (s *Server) ServeObjectRequest(w http.ResponseWriter, req *http.Request) {
 		}
 		defer release()
 	}
-	s.handleObject(w, local, credential)
+	s.handleObject(w, local, credential, owner)
 }
 
 type listAllMyBucketsResult struct {
@@ -211,7 +225,7 @@ func allowUnsignedPayload(req *http.Request) bool {
 	return contentLength == 0
 }
 
-func (s *Server) handleObject(w http.ResponseWriter, req *http.Request, credential *s3credential.Credential) {
+func (s *Server) handleObject(w http.ResponseWriter, req *http.Request, credential *s3credential.Credential, owner *user.User) {
 	if s.objects == nil {
 		s.writeError(w, http.StatusNotImplemented, "NotImplemented", "object service is not configured")
 		return
@@ -223,11 +237,6 @@ func (s *Server) handleObject(w http.ResponseWriter, req *http.Request, credenti
 	}
 	if s.users == nil {
 		s.writeError(w, http.StatusInternalServerError, "InternalError", "user repository is not configured")
-		return
-	}
-	owner, err := s.users.FindByID(req.Context(), credential.OwnerUserID)
-	if err != nil {
-		s.writeError(w, http.StatusForbidden, "AccessDenied", "credential owner not found")
 		return
 	}
 	userDirectory := owner.Directory

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -9,11 +10,13 @@ import (
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
 // AdminUserHandler manages users with admin permissions.
 type AdminUserHandler struct {
+	adminAddresses    []string
 	logger            *zap.Logger
 	userRepository    user.Repository
 	passwordHasher    *crypto.PasswordHasher
@@ -21,8 +24,9 @@ type AdminUserHandler struct {
 }
 
 // NewAdminUserHandler creates a new AdminUserHandler.
-func NewAdminUserHandler(logger *zap.Logger, userRepo user.Repository, assetSpaceManager *assetspace.Manager) *AdminUserHandler {
+func NewAdminUserHandler(logger *zap.Logger, userRepo user.Repository, assetSpaceManager *assetspace.Manager, admins ...string) *AdminUserHandler {
 	return &AdminUserHandler{
+		adminAddresses:    admins,
 		logger:            logger,
 		userRepository:    userRepo,
 		passwordHasher:    crypto.NewPasswordHasher(),
@@ -73,20 +77,26 @@ type adminRuleResponse struct {
 }
 
 type adminUserResponse struct {
-	ID                string              `json:"id"`
-	Username          string              `json:"username"`
-	WalletAddress     string              `json:"wallet_address,omitempty"`
-	Email             string              `json:"email,omitempty"`
-	Directory         string              `json:"directory"`
-	Permissions       []string            `json:"permissions"`
-	Quota             int64               `json:"quota"`
-	UsedSpace         int64               `json:"used_space"`
-	QuotaStatus       string              `json:"quota_status"`
-	QuotaUsagePercent *float64            `json:"quota_usage_percent,omitempty"`
-	Rules             []adminRuleResponse `json:"rules,omitempty"`
-	CreatedAt         string              `json:"created_at,omitempty"`
-	UpdatedAt         string              `json:"updated_at,omitempty"`
-	HasPassword       bool                `json:"has_password"`
+	Status             string              `json:"status"`
+	DisabledAt         *time.Time          `json:"disabled_at,omitempty"`
+	LastLoginAt        *time.Time          `json:"last_login_at,omitempty"`
+	LastActivityAt     *time.Time          `json:"last_activity_at,omitempty"`
+	LastStorageWriteAt *time.Time          `json:"last_storage_write_at,omitempty"`
+	Protected          bool                `json:"protected"`
+	ID                 string              `json:"id"`
+	Username           string              `json:"username"`
+	WalletAddress      string              `json:"wallet_address,omitempty"`
+	Email              string              `json:"email,omitempty"`
+	Directory          string              `json:"directory"`
+	Permissions        []string            `json:"permissions"`
+	Quota              int64               `json:"quota"`
+	UsedSpace          int64               `json:"used_space"`
+	QuotaStatus        string              `json:"quota_status"`
+	QuotaUsagePercent  *float64            `json:"quota_usage_percent,omitempty"`
+	Rules              []adminRuleResponse `json:"rules,omitempty"`
+	CreatedAt          string              `json:"created_at,omitempty"`
+	UpdatedAt          string              `json:"updated_at,omitempty"`
+	HasPassword        bool                `json:"has_password"`
 }
 
 // HandleList lists all users.
@@ -105,10 +115,59 @@ func (h *AdminUserHandler) HandleList(w http.ResponseWriter, r *http.Request) {
 
 	resp := make([]adminUserResponse, 0, len(users))
 	for _, u := range users {
-		resp = append(resp, buildAdminUserResponse(u))
+		item := buildAdminUserResponse(u)
+		for _, addr := range h.adminAddresses {
+			if u.WalletAddress != "" && strings.EqualFold(strings.TrimSpace(addr), strings.TrimSpace(u.WalletAddress)) {
+				item.Protected = true
+				break
+			}
+		}
+		resp = append(resp, item)
 	}
 
 	h.writeJSON(w, http.StatusOK, map[string]any{"items": resp})
+}
+
+// HandleStatus changes access without deleting data or credentials.
+func (h *AdminUserHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	var req struct {
+		ID       string `json:"id"`
+		Expected string `json:"expected_status"`
+		Status   string `json:"status"`
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.ID) == "" || !user.ValidStatusChange(req.Expected, req.Status) {
+		h.writeError(w, http.StatusBadRequest, "Invalid account transition")
+		return
+	}
+	actor, ok := middleware.GetUserFromContext(r.Context())
+	if !ok || actor == nil || actor.ID == req.ID {
+		h.writeError(w, http.StatusForbidden, "Cannot change own account")
+		return
+	}
+	repo, ok := h.userRepository.(user.StatusManager)
+	if !ok {
+		h.writeError(w, http.StatusServiceUnavailable, "Account management unavailable")
+		return
+	}
+	err := repo.SetAccountStatus(r.Context(), req.ID, req.Expected, req.Status, h.adminAddresses)
+	switch {
+	case errors.Is(err, user.ErrProtectedAccount):
+		h.writeError(w, http.StatusForbidden, "Administrator account protected")
+	case errors.Is(err, user.ErrStatusConflict):
+		h.writeError(w, http.StatusConflict, "Account changed, refresh the list")
+	case errors.Is(err, user.ErrUserNotFound):
+		h.writeError(w, http.StatusNotFound, "User not found")
+	case err != nil:
+		h.logger.Error("account status update failed", zap.Error(err))
+		h.writeError(w, http.StatusInternalServerError, "Account update failed")
+	default:
+		h.logger.Info("account status updated", zap.String("actor_id", actor.ID), zap.String("account_id", req.ID), zap.String("from", req.Expected), zap.String("to", req.Status))
+		h.writeJSON(w, http.StatusOK, map[string]string{"status": req.Status})
+	}
 }
 
 // HandleCreate creates a user.
@@ -432,14 +491,22 @@ func buildAdminRules(items []adminRuleRequest) ([]*user.Rule, error) {
 
 func buildAdminUserResponse(u *user.User) adminUserResponse {
 	resp := adminUserResponse{
-		ID:          u.ID,
-		Username:    u.Username,
-		Email:       u.Email,
-		Directory:   u.Directory,
-		Permissions: permissionsToStrings(u.Permissions),
-		Quota:       u.Quota,
-		UsedSpace:   u.UsedSpace,
-		HasPassword: u.HasPassword(),
+		Status:             u.AccountStatus,
+		DisabledAt:         u.DisabledAt,
+		LastLoginAt:        u.LastLoginAt,
+		LastActivityAt:     u.LastActivityAt,
+		LastStorageWriteAt: u.LastStorageWriteAt,
+		ID:                 u.ID,
+		Username:           u.Username,
+		Email:              u.Email,
+		Directory:          u.Directory,
+		Permissions:        permissionsToStrings(u.Permissions),
+		Quota:              u.Quota,
+		UsedSpace:          u.UsedSpace,
+		HasPassword:        u.HasPassword(),
+	}
+	if resp.Status == "" {
+		resp.Status = user.AccountActive
 	}
 	resp.WalletAddress = u.WalletAddress
 	resp.QuotaStatus, resp.QuotaUsagePercent = adminQuotaStatus(u)

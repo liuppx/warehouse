@@ -176,7 +176,15 @@ export const notificationApi = {
   }
 }
 
+export type AccountStatus = 'active' | 'disabled' | 'pending_deletion'
+
 export interface AdminUserItem {
+  status?: AccountStatus
+  protected?: boolean
+  disabled_at?: string
+  last_login_at?: string
+  last_activity_at?: string
+  last_storage_write_at?: string
   id: string
   username: string
   wallet_address?: string
@@ -195,6 +203,12 @@ export interface AdminUserItem {
 export const adminUserApi = {
   list() {
     return request<{ items: AdminUserItem[] }>('/api/v1/admin/users/list')
+  },
+  setStatus(id: string, expected: AccountStatus, status: AccountStatus) {
+    return request<{ status: AccountStatus }>('/api/v1/admin/users/status', {
+      method: 'POST',
+      body: { id, expected_status: expected, status }
+    })
   },
   updateQuota(username: string, quota: number) {
     return request<AdminUserItem>('/api/v1/admin/users/update', {

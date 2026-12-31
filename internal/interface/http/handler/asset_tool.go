@@ -211,6 +211,7 @@ func (h *AssetToolHandler) HandleCall(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		middleware.MarkStorageWrite(r.Context())
 		result = value
 	default:
 		h.writeError(w, r, http.StatusNotFound, "UNKNOWN_TOOL", "unknown warehouse tool")

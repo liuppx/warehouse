@@ -3,9 +3,10 @@ import { ref, onMounted, onBeforeUnmount, computed, watch, defineAsyncComponent 
 import { storeToRefs } from 'pinia'
 import QRCode from 'qrcode'
 import { ArrowRight, ArrowUp, Delete, Expand, Fold, Folder, FolderAdd, FolderOpened, Grid, Refresh, Upload, DocumentCopy, Share, Search, MoreFilled, Notebook, User, Lock, Unlock, Wallet } from '@element-plus/icons-vue'
+import { matchesActivity, type ActivityFilter } from './accountActivity'
 import { ElMessageBox } from 'element-plus'
 import { getSupportedCipherSuites, type CipherSuiteInfo } from '@yeying-community/web3-bs'
-import { quotaApi, userApi, recycleApi, shareApi, directShareApi, assetsApi, webdavAccessKeyApi, s3CredentialApi, warehouseToolCredentialApi, adminUserApi, type RecycleItem, type RecycleDirectoryEntry, type ShareItem, type DirectShareItem, type ReceivedSharedResource, type AssetSpaceInfo, type ShareExpiryUnit, type ShareMode, type AccessKeyPermission, type WebDAVAccessKeyItem, type CreateWebDAVAccessKeyResult, type S3CredentialItem, type CreateS3CredentialResult, type WarehouseToolCredentialItem, type WarehouseToolAuditItem, type AdminUserItem, type GroupMember } from '@/api'
+import { quotaApi, userApi, recycleApi, shareApi, directShareApi, assetsApi, webdavAccessKeyApi, s3CredentialApi, warehouseToolCredentialApi, adminUserApi, type RecycleItem, type RecycleDirectoryEntry, type ShareItem, type DirectShareItem, type ReceivedSharedResource, type AssetSpaceInfo, type ShareExpiryUnit, type ShareMode, type AccessKeyPermission, type WebDAVAccessKeyItem, type CreateWebDAVAccessKeyResult, type S3CredentialItem, type CreateS3CredentialResult, type WarehouseToolCredentialItem, type WarehouseToolAuditItem, type AccountStatus, type AdminUserItem, type GroupMember } from '@/api'
 import { AUTH_CHANGED_EVENT, isLoggedIn, getUsername, getWalletName, getCurrentAccount, getUserPermissions, getUserCreatedAt, loginWithWallet, focusPendingWalletApproval, createIdentityLoginSession, pollIdentityLoginStatus, watchWalletProvider } from '@/plugins/auth'
 import { decryptBlobContent, encryptFileContent, encryptTextContent } from '@/utils/crypto'
 import {
@@ -113,6 +114,9 @@ const adminUsersLoading = ref(false)
 const canManageUsers = ref(false)
 const adminUsersError = ref('')
 const adminUsers = ref<AdminUserItem[]>([])
+const accountFilter = ref<AccountStatus | 'all'>('all')
+const activityFilter = ref<ActivityFilter>('all')
+const accountNames: Record<AccountStatus, string> = { active: '正常', disabled: '已停用', pending_deletion: '待清理' }
 const adminUsersFilter = ref<'all' | 'unlimited' | 'near_limit' | 'over_quota'>('all')
 const adminUsersDialogVisible = ref(false)
 const adminUsersSubmitting = ref(false)
@@ -731,6 +735,8 @@ const filteredAdminUsers = computed(() => {
   const filter = adminUsersFilter.value
   const items = [...adminUsers.value]
   const filtered = items.filter(item => {
+    if (accountFilter.value !== 'all' && item.status !== accountFilter.value) return false
+    if (!matchesActivity(item, activityFilter.value)) return false
     const status = adminUserQuotaStatusValue(item)
     if (filter === 'unlimited') return status === 'unlimited'
     if (filter === 'near_limit') return status === 'near_limit'
@@ -2288,6 +2294,21 @@ function extractApiErrorMessage(error: unknown): string {
 function isAdminPermissionError(error: unknown): boolean {
   const message = extractApiErrorMessage(error).toLowerCase()
   return message.includes('403') || message.includes('admin permission required') || message.includes('permission denied') || message.includes('forbidden')
+}
+
+async function changeAccountStatus(item: AdminUserItem, next: AccountStatus) {
+  if (!item.status || item.protected) return
+  const detail = next === 'active' ? '恢复后账号可重新访问服务。'
+    : next === 'disabled' ? '停用后将阻止该账号登录和使用访问凭证，保留现有文件。'
+    : '仅标记供人工复核，账号保持停用，不会自动删除数据。'
+  if (!await confirmAction(`将 ${item.username} 的状态改为“${accountNames[next]}”？${detail}`, '变更账号状态')) return
+  try {
+    await adminUserApi.setStatus(item.id, item.status, next)
+  } catch (error) {
+    showError(extractApiErrorMessage(error) || '状态更新失败，请刷新重试')
+  } finally {
+    await fetchAdminUsers()
+  }
 }
 
 async function fetchAdminUsers() {
@@ -6914,9 +6935,19 @@ onBeforeUnmount(() => {
               >
                 <div class="card-head">
                   <div class="card-title">用户管理概览</div>
-                  <div class="user-actions">
-                    <el-select v-model="adminUsersFilter" size="small" class="admin-quota-filter">
-                      <el-option label="全部用户" value="all" />
+                  <div class="user-actions account-filters">
+                    <el-select v-model="accountFilter" aria-label="账号状态" size="small" class="admin-quota-filter">
+                      <el-option label="全部账号状态" value="all" />
+                      <el-option v-for="(name, key) in accountNames" :key="key" :value="key" :label="name" />
+                    </el-select>
+                    <el-select v-model="activityFilter" aria-label="最近活动" size="small" class="admin-quota-filter">
+                      <el-option label="全部活跃度" value="all" />
+                      <el-option label="无活动记录" value="unknown" />
+                      <el-option label="90 天未活动" value="90" />
+                      <el-option label="180 天未活动" value="180" />
+                    </el-select>
+                    <el-select v-model="adminUsersFilter" size="small" aria-label="额度状态" class="admin-quota-filter">
+                      <el-option label="全部额度状态" value="all" />
                       <el-option label="不限额" value="unlimited" />
                       <el-option label="接近上限" value="near_limit" />
                       <el-option label="已超额" value="over_quota" />
@@ -6957,6 +6988,22 @@ onBeforeUnmount(() => {
                   size="small"
                 >
                   <el-table-column prop="username" label="用户名" min-width="140" />
+                  <el-table-column label="账号状态" min-width="104">
+                    <template #default="{ row }">
+                      <el-tooltip :disabled="!row.disabled_at" :content="'停用时间 ' + formatTime(row.disabled_at)">
+                        <span>{{ accountNames[row.status as AccountStatus] || '未知' }}</span>
+                      </el-tooltip>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="最近活动" min-width="166" prop="last_activity_at" sortable>
+                    <template #default="{ row }">{{ row.last_activity_at ? formatTime(row.last_activity_at) : '暂无记录' }}</template>
+                  </el-table-column>
+                  <el-table-column label="最后登录" min-width="166" prop="last_login_at">
+                    <template #default="{ row }">{{ row.last_login_at ? formatTime(row.last_login_at) : '暂无记录' }}</template>
+                  </el-table-column>
+                  <el-table-column label="最近存储写入" min-width="166" prop="last_storage_write_at">
+                    <template #default="{ row }">{{ row.last_storage_write_at ? formatTime(row.last_storage_write_at) : '暂无记录' }}</template>
+                  </el-table-column>
                   <el-table-column label="已使用" min-width="120">
                     <template #default="{ row }">
                       {{ formatSize(row.used_space) }}
@@ -6972,16 +7019,21 @@ onBeforeUnmount(() => {
                       {{ formatAdminUserUsage(row) }}
                     </template>
                   </el-table-column>
-                  <el-table-column label="状态" min-width="110">
+                  <el-table-column label="额度状态" min-width="110">
                     <template #default="{ row }">
                       <el-tag size="small" :type="adminUserQuotaStatus(row).type">
                         {{ adminUserQuotaStatus(row).label }}
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" width="120" align="left" header-align="left">
+                  <el-table-column label="操作" width="198" fixed="right">
                     <template #default="{ row }">
-                      <el-button size="small" @click="openAdminUsersDialog(row)">修改额度</el-button>
+                      <el-button link type="primary" @click="openAdminUsersDialog(row)">修改额度</el-button>
+                      <template v-if="row.status && !row.protected">
+                        <el-button v-if="row.status === 'active'" link type="warning" @click="changeAccountStatus(row, 'disabled')">停用</el-button>
+                        <el-button v-else link type="primary" @click="changeAccountStatus(row, 'active')">恢复</el-button>
+                        <el-button v-if="row.status === 'disabled'" link type="warning" @click="changeAccountStatus(row, 'pending_deletion')">待清理</el-button>
+                      </template>
                     </template>
                   </el-table-column>
                 </el-table>
@@ -8903,6 +8955,11 @@ onBeforeUnmount(() => {
 
 .credential-tab-body {
   min-height: 120px;
+}
+
+.user-actions.account-filters {
+  flex-shrink: 1;
+  flex-wrap: wrap;
 }
 
 .admin-quota-filter {

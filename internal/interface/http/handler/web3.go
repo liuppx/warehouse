@@ -3,19 +3,21 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/yeying-community/warehouse/internal/application/assetspace"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/auth"
 	"github.com/yeying-community/warehouse/internal/infrastructure/crypto"
 	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
 	"github.com/yeying-community/warehouse/internal/interface/http/dto"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/sha3"
-	"net/http"
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
 )
 
 // Web3Handler Web3 认证处理器
@@ -286,6 +288,10 @@ func (h *Web3Handler) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		zap.String("address", req.Address),
 		zap.String("username", u.Username))
 
+	if !u.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	if err := h.ensureAssetSpaces(u); err != nil {
 		h.sendError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to initialize user spaces")
 		return
@@ -298,6 +304,7 @@ func (h *Web3Handler) HandleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	middleware.RecordActivity(r.Context(), h.userRepo, u.ID, user.LoginActivity, h.logger)
 	h.setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 
 	data := map[string]interface{}{
@@ -361,6 +368,10 @@ func (h *Web3Handler) HandlePasswordLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if !u.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	if err := h.ensureAssetSpaces(u); err != nil {
 		h.sendError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to initialize user spaces")
 		return
@@ -380,6 +391,7 @@ func (h *Web3Handler) HandlePasswordLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	middleware.RecordActivity(r.Context(), h.userRepo, u.ID, user.LoginActivity, h.logger)
 	h.setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 
 	data := map[string]interface{}{
@@ -440,6 +452,10 @@ func (h *Web3Handler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !currentUser.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	if err := h.ensureAssetSpaces(currentUser); err != nil {
 		h.sendError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to initialize user spaces")
 		return

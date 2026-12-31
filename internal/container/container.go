@@ -525,7 +525,7 @@ func (c *Container) initHandlers() error {
 	// 用户信息处理器
 	c.UserHandler = handler.NewUserHandler(c.Logger, c.UserRepository, c.Config.Security.AdminAddresses)
 	// 管理员用户处理器
-	c.AdminUserHandler = handler.NewAdminUserHandler(c.Logger, c.UserRepository, c.AssetSpaceManager)
+	c.AdminUserHandler = handler.NewAdminUserHandler(c.Logger, c.UserRepository, c.AssetSpaceManager, c.Config.Security.AdminAddresses...)
 
 	// Web3 处理器
 	if c.Web3Auth != nil {
@@ -658,6 +658,7 @@ func (c *Container) initHTTP() error {
 		c.ToolCredentialHandler,
 		c.Logger,
 	)
+	c.Router.SetActivityRepository(c.UserRepository)
 	c.Router.SetIntegrationHandler(c.IntegrationHandler)
 	if c.Config.S3.Enabled {
 		c.S3Server = s3.NewServer(c.Config.S3, c.S3CredentialResolver, c.ObjectService, c.UserRepository, c.MultipartService, c.Logger)

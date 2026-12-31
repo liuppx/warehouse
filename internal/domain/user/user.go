@@ -25,6 +25,12 @@ var (
 
 // User 用户领域模型
 type User struct {
+	AccountStatus      string
+	DisabledAt         *time.Time
+	LastLoginAt        *time.Time
+	LastActivityAt     *time.Time
+	LastStorageWriteAt *time.Time
+
 	ID            string
 	Username      string
 	Password      string // 加密后的密码

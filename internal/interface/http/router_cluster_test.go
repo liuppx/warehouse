@@ -79,6 +79,7 @@ func TestClusterAdminUserRoutesAreRegisteredAndRequireAuthentication(t *testing.
 
 	for _, path := range []string{
 		"/api/v1/admin/users/list",
+		"/api/v1/admin/users/status",
 		"/api/v1/admin/users/create",
 		"/api/v1/admin/users/update",
 		"/api/v1/admin/users/delete",

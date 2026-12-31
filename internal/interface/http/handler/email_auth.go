@@ -16,6 +16,7 @@ import (
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/infrastructure/email"
 	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
@@ -170,6 +171,10 @@ func (h *EmailAuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !u.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	if err := h.ensureAssetSpaces(u); err != nil {
 		h.sendError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to initialize user spaces")
 		return
@@ -189,6 +194,7 @@ func (h *EmailAuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	middleware.RecordActivity(r.Context(), h.userRepo, u.ID, user.LoginActivity, h.logger)
 	h.setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 
 	data := map[string]any{

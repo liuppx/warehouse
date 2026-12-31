@@ -23,6 +23,7 @@ import (
 	infraAuth "github.com/yeying-community/warehouse/internal/infrastructure/auth"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/infrastructure/loginstate"
+	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
 	"go.uber.org/zap"
 )
 
@@ -456,6 +457,10 @@ func (h *IdentityHandler) completeLogin(w http.ResponseWriter, r *http.Request, 
 		h.sendError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to process identity user")
 		return
 	}
+	if !currentUser.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	h.applyIdentityUsername(r.Context(), currentUser, result.Data)
 	h.applyIdentityEmail(r.Context(), currentUser, result.Data)
 	if err := h.ensureAssetSpaces(currentUser); err != nil {
@@ -476,6 +481,7 @@ func (h *IdentityHandler) completeLogin(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	middleware.RecordActivity(r.Context(), h.userRepo, currentUser.ID, user.LoginActivity, h.logger)
 	setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 	h.sendSDKSuccess(w, map[string]any{
 		"address":          address,
@@ -514,6 +520,10 @@ func (h *IdentityHandler) completeIdentityLogin(w http.ResponseWriter, r *http.R
 		h.sendErrorWithData(w, http.StatusConflict, "WALLET_IDENTITY_USER_CONFLICT", "Failed to process Wallet Identity user", map[string]string{"code": "wallet_identity_user_conflict"})
 		return
 	}
+	if !currentUser.Enabled() {
+		h.sendError(w, http.StatusForbidden, "ACCOUNT_DISABLED", "Account disabled")
+		return
+	}
 	h.applyIdentityUsername(r.Context(), currentUser, data)
 	h.applyIdentityEmail(r.Context(), currentUser, data)
 	if err := h.ensureAssetSpaces(currentUser); err != nil {
@@ -530,6 +540,7 @@ func (h *IdentityHandler) completeIdentityLogin(w http.ResponseWriter, r *http.R
 		h.sendError(w, http.StatusInternalServerError, "REFRESH_TOKEN_FAILED", "Failed to generate refresh token")
 		return
 	}
+	middleware.RecordActivity(r.Context(), h.userRepo, currentUser.ID, user.LoginActivity, h.logger)
 	setRefreshCookie(w, r, refreshToken.Value, refreshToken.ExpiresAt)
 	h.sendSDKSuccess(w, map[string]any{
 		"address": address, "walletAddress": address, "did": firstString(data, "did"),
@@ -681,6 +692,9 @@ func (h *IdentityHandler) ensureIdentityUser(ctx context.Context, address string
 	}
 	currentUser, err := h.userRepo.FindByWalletAddress(ctx, address)
 	if err == nil {
+		if !currentUser.Enabled() {
+			return currentUser, nil
+		}
 		if strings.TrimSpace(currentUser.IdentityDID) != did {
 			currentUser.IdentityDID = did
 			currentUser.UpdatedAt = time.Now()

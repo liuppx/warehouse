@@ -87,6 +87,16 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 		`ALTER TABLE IF EXISTS users
 			ADD COLUMN IF NOT EXISTS identity_did VARCHAR(128)`,
 
+		// Activity is independent of profile updated_at and storage revisions.
+		`CREATE TABLE IF NOT EXISTS user_activity (
+			user_id VARCHAR(50) PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled','pending_deletion')),
+			disabled_at TIMESTAMPTZ,
+			last_login_at TIMESTAMPTZ,
+			last_activity_at TIMESTAMPTZ,
+			last_storage_write_at TIMESTAMPTZ
+		)`,
+
 		// 创建用户规则表
 		`CREATE TABLE IF NOT EXISTS user_rules (
 			id SERIAL PRIMARY KEY,
