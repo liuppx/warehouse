@@ -57,7 +57,7 @@ func (r *memoryStorageReplicaOwners) Find(_ context.Context, ownerID string) (re
 	return r.assignment, nil
 }
 
-func (r *memoryStorageReplicaOwners) ListReplicaAssignments(_ context.Context, nodeID string) ([]repository.StorageReplicaAssignment, error) {
+func (r *memoryStorageReplicaOwners) ListReplicaAssignments(_ context.Context, nodeID string, _ ...string) ([]repository.StorageReplicaAssignment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return []repository.StorageReplicaAssignment{{OwnerID: "owner-1", StorageOwnerAssignment: r.assignment}}, nil

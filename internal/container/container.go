@@ -679,6 +679,9 @@ func (c *Container) initHTTP() error {
 			if err != nil {
 				return fmt.Errorf("open storage replica directory: %w", err)
 			}
+			if c.sharedLoginState != nil {
+				c.StorageReplica.EnableSignals(c.sharedLoginState, owners)
+			}
 			replicaHandler = c.StorageReplica.Handler()
 		}
 		ownerRouter := middleware.NewStorageOwnerRouter(c.Config, owners, c.ClusterNodeRepo, c.Logger)

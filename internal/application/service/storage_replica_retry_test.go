@@ -23,7 +23,7 @@ type retryInventory struct {
 	rows []repository.StorageReplicaAssignment
 }
 
-func (i *retryInventory) ListReplicaAssignments(context.Context, string) ([]repository.StorageReplicaAssignment, error) {
+func (i *retryInventory) ListReplicaAssignments(context.Context, string, ...string) ([]repository.StorageReplicaAssignment, error) {
 	return i.rows, nil
 }
 
