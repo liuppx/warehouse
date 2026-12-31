@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/yeying-community/warehouse/internal/domain/auth"
+	"github.com/yeying-community/warehouse/internal/domain/user"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/interface/http/handler"
 	"github.com/yeying-community/warehouse/internal/interface/http/middleware"
@@ -13,6 +14,7 @@ import (
 
 // Router HTTP 路由器
 type Router struct {
+	activityRepository     user.Repository
 	config                 *config.Config
 	authenticators         []auth.Authenticator
 	healthHandler          *handler.HealthHandler
@@ -46,6 +48,8 @@ func (r *Router) SetStorageOwnerRouter(owners *middleware.StorageOwnerRouter, re
 	r.storageOwners = owners
 	r.storageReplica = replica
 }
+
+func (r *Router) SetActivityRepository(repo user.Repository) { r.activityRepository = repo }
 
 func (r *Router) SetForwardedS3(h http.Handler) { r.forwardedS3 = h }
 
@@ -216,6 +220,7 @@ func (r *Router) Setup() http.Handler {
 	}
 
 	// 管理员用户管理（需要认证 + 管理员权限）
+	mux.Handle("/api/v1/admin/users/status", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleStatus)))
 	mux.Handle("/api/v1/admin/users/list", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleList)))
 	mux.Handle("/api/v1/admin/users/create", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleCreate)))
 	mux.Handle("/api/v1/admin/users/update", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleUpdate)))
@@ -332,6 +337,7 @@ func (r *Router) shouldSetupLoginRoutes() bool {
 func (r *Router) createAuthenticatedHandler(handler http.Handler) http.Handler {
 	// 应用认证中间件
 	authMiddleware := middleware.NewAuthMiddleware(r.authenticators, true, r.config.WebDAV.Prefix, r.logger)
+	authMiddleware.ActivityRepository = r.activityRepository
 	return authMiddleware.Handle(handler)
 }
 
@@ -339,6 +345,7 @@ func (r *Router) createAuthenticatedHandler(handler http.Handler) http.Handler {
 func (r *Router) createAdminHandler(handler http.Handler) http.Handler {
 	adminMiddleware := middleware.NewAdminMiddleware(r.config.Security.AdminAddresses, r.logger)
 	authMiddleware := middleware.NewAuthMiddleware(r.authenticators, true, r.config.WebDAV.Prefix, r.logger)
+	authMiddleware.ActivityRepository = r.activityRepository
 	return authMiddleware.Handle(adminMiddleware.Handle(handler))
 }
 

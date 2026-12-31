@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"context"
 	"encoding/xml"
 	"net/http/httptest"
 	"reflect"
@@ -32,6 +33,27 @@ func TestAuthenticateAcceptsPresignedURL(t *testing.T) {
 	}
 	if got.AccessKeyID != testAccessKey {
 		t.Fatalf("unexpected credential: %q", got.AccessKeyID)
+	}
+}
+
+type disabledCredentialOwner struct {
+	user.Repository
+}
+
+func (disabledCredentialOwner) FindByID(ctx context.Context, id string) (*user.User, error) {
+	return &user.User{ID: id, AccountStatus: user.AccountDisabled}, nil
+}
+
+func TestDisabledAccountRejectsExistingPresignedURL(t *testing.T) {
+	req := newPresignedGetRequest(t, time.Now().UTC(), 600)
+	credential := s3credential.Credential{
+		AccessKeyID: testAccessKey, Secret: testSecretKey, OwnerUserID: "project", RootPath: "/services/project", Permissions: "read", Status: s3credential.StatusActive,
+	}
+	server := NewServer(config.S3Config{Region: "us-east-1"}, NewStaticCredentialResolver(credential), nil, disabledCredentialOwner{}, nil, nil)
+	w := httptest.NewRecorder()
+	server.ServeObjectRequest(w, req)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "credential owner unavailable") {
+		t.Fatalf("expected disabled owner rejection, got %d %s", w.Code, w.Body.String())
 	}
 }
 

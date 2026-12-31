@@ -14,6 +14,7 @@ import (
 // PostgresUserRepository PostgreSQL 用户仓储
 type PostgresUserRepository struct {
 	db           *database.PostgresDB
+	activity     activityThrottle
 	newUserNode  string
 	quotaChanged func(string)
 }
@@ -29,8 +30,9 @@ func (r *PostgresUserRepository) SetNewUserStorageNode(node string) { r.newUserN
 func (r *PostgresUserRepository) FindByUsername(ctx context.Context, username string) (*user.User, error) {
 	query := `
 		SELECT id, username, password, identity_did, wallet_address, email, directory, permissions,
-		       quota, used_space, created_at, updated_at
-		FROM users
+		       quota, used_space, created_at, updated_at, COALESCE(a.status,'active'),
+		       a.disabled_at, a.last_login_at, a.last_activity_at, a.last_storage_write_at
+		FROM users LEFT JOIN user_activity a ON a.user_id=users.id
 		WHERE username = $1
 	`
 
@@ -53,7 +55,7 @@ func (r *PostgresUserRepository) FindByUsername(ctx context.Context, username st
 		&u.Quota,
 		&u.UsedSpace,
 		&u.CreatedAt,
-		&u.UpdatedAt,
+		&u.UpdatedAt, &u.AccountStatus, &u.DisabledAt, &u.LastLoginAt, &u.LastActivityAt, &u.LastStorageWriteAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -83,8 +85,9 @@ func (r *PostgresUserRepository) FindByUsername(ctx context.Context, username st
 func (r *PostgresUserRepository) FindByWalletAddress(ctx context.Context, address string) (*user.User, error) {
 	query := `
 		SELECT id, username, password, identity_did, wallet_address, email, directory, permissions,
-		       quota, used_space, created_at, updated_at
-		FROM users
+		       quota, used_space, created_at, updated_at, COALESCE(a.status,'active'),
+		       a.disabled_at, a.last_login_at, a.last_activity_at, a.last_storage_write_at
+		FROM users LEFT JOIN user_activity a ON a.user_id=users.id
 		WHERE LOWER(wallet_address) = LOWER($1)
 	`
 
@@ -107,7 +110,7 @@ func (r *PostgresUserRepository) FindByWalletAddress(ctx context.Context, addres
 		&u.Quota,
 		&u.UsedSpace,
 		&u.CreatedAt,
-		&u.UpdatedAt,
+		&u.UpdatedAt, &u.AccountStatus, &u.DisabledAt, &u.LastLoginAt, &u.LastActivityAt, &u.LastStorageWriteAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -138,8 +141,9 @@ func (r *PostgresUserRepository) FindByWalletAddress(ctx context.Context, addres
 func (r *PostgresUserRepository) FindByEmail(ctx context.Context, emailAddress string) (*user.User, error) {
 	query := `
 		SELECT id, username, password, identity_did, wallet_address, email, directory, permissions,
-		       quota, used_space, created_at, updated_at
-		FROM users
+		       quota, used_space, created_at, updated_at, COALESCE(a.status,'active'),
+		       a.disabled_at, a.last_login_at, a.last_activity_at, a.last_storage_write_at
+		FROM users LEFT JOIN user_activity a ON a.user_id=users.id
 		WHERE LOWER(email) = LOWER($1)
 	`
 
@@ -162,7 +166,7 @@ func (r *PostgresUserRepository) FindByEmail(ctx context.Context, emailAddress s
 		&u.Quota,
 		&u.UsedSpace,
 		&u.CreatedAt,
-		&u.UpdatedAt,
+		&u.UpdatedAt, &u.AccountStatus, &u.DisabledAt, &u.LastLoginAt, &u.LastActivityAt, &u.LastStorageWriteAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -191,8 +195,9 @@ func (r *PostgresUserRepository) FindByEmail(ctx context.Context, emailAddress s
 func (r *PostgresUserRepository) FindByID(ctx context.Context, id string) (*user.User, error) {
 	query := `
 		SELECT id, username, password, identity_did, wallet_address, email, directory, permissions,
-		       quota, used_space, created_at, updated_at
-		FROM users
+		       quota, used_space, created_at, updated_at, COALESCE(a.status,'active'),
+		       a.disabled_at, a.last_login_at, a.last_activity_at, a.last_storage_write_at
+		FROM users LEFT JOIN user_activity a ON a.user_id=users.id
 		WHERE id = $1
 	`
 
@@ -215,7 +220,7 @@ func (r *PostgresUserRepository) FindByID(ctx context.Context, id string) (*user
 		&u.Quota,
 		&u.UsedSpace,
 		&u.CreatedAt,
-		&u.UpdatedAt,
+		&u.UpdatedAt, &u.AccountStatus, &u.DisabledAt, &u.LastLoginAt, &u.LastActivityAt, &u.LastStorageWriteAt,
 	)
 
 	if err == sql.ErrNoRows {
@@ -419,8 +424,9 @@ func (r *PostgresUserRepository) Delete(ctx context.Context, username string) er
 func (r *PostgresUserRepository) List(ctx context.Context) ([]*user.User, error) {
 	query := `
 		SELECT id, username, password, identity_did, wallet_address, email, directory, permissions,
-		       quota, used_space, created_at, updated_at
-		FROM users
+		       quota, used_space, created_at, updated_at, COALESCE(a.status,'active'),
+		       a.disabled_at, a.last_login_at, a.last_activity_at, a.last_storage_write_at
+		FROM users LEFT JOIN user_activity a ON a.user_id=users.id
 		ORDER BY created_at DESC
 	`
 
@@ -452,7 +458,7 @@ func (r *PostgresUserRepository) List(ctx context.Context) ([]*user.User, error)
 			&u.Quota,
 			&u.UsedSpace,
 			&u.CreatedAt,
-			&u.UpdatedAt,
+			&u.UpdatedAt, &u.AccountStatus, &u.DisabledAt, &u.LastLoginAt, &u.LastActivityAt, &u.LastStorageWriteAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan user: %w", err)

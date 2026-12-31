@@ -1485,6 +1485,38 @@ paths:
                     type: array
                     items: {$ref: "#/components/schemas/AdminUser"}
         "403": {$ref: "#/components/responses/LegacyError"}
+  /api/v1/admin/users/status:
+    post:
+      tags: [Admin users]
+      operationId: changeAdminUserStatus
+      summary: 停用、恢复或标记待清理账号
+      description: 需要管理员权限。待清理仅作为人工复核标记。保护当前操作者和管理员账号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, expected_status, status]
+              properties:
+                id: {type: string}
+                expected_status: {$ref: "#/components/schemas/AccountStatus"}
+                status: {$ref: "#/components/schemas/AccountStatus"}
+      responses:
+        "200":
+          description: 状态已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {$ref: "#/components/schemas/AccountStatus"}
+        "400": {$ref: "#/components/responses/LegacyError"}
+        "403": {$ref: "#/components/responses/LegacyError"}
+        "404": {$ref: "#/components/responses/LegacyError"}
+        "409": {$ref: "#/components/responses/LegacyError"}
+        "503": {$ref: "#/components/responses/LegacyError"}
   /api/v1/admin/users/create:
     post:
       tags: [Admin users]
@@ -2937,6 +2969,9 @@ components:
           type: array
           items: {$ref: "#/components/schemas/Permission"}
         regex: {type: boolean}
+    AccountStatus:
+      type: string
+      enum: [active, disabled, pending_deletion]
     AdminUser:
       type: object
       required: [id, username, directory, permissions, quota, used_space, quota_status, has_password]
@@ -2955,6 +2990,12 @@ components:
           type: string
           enum: [unlimited, over_quota, near_limit, ok]
         quota_usage_percent: {type: number, format: double, minimum: 0}
+        status: {$ref: "#/components/schemas/AccountStatus"}
+        protected: {type: boolean, description: 是否为受保护的管理员账号}
+        disabled_at: {type: string, format: date-time}
+        last_login_at: {type: string, format: date-time, description: 上次成功登录时间。缺失表示暂无记录。}
+        last_activity_at: {type: string, format: date-time, description: 最近成功登录或业务活动时间}
+        last_storage_write_at: {type: string, format: date-time, description: 最近存储写操作时间}
         rules:
           type: array
           items: {$ref: "#/components/schemas/AdminRule"}

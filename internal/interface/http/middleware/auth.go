@@ -20,10 +20,11 @@ const (
 
 // AuthMiddleware 认证中间件
 type AuthMiddleware struct {
-	authenticators []auth.Authenticator
-	required       bool
-	webdavPrefix   string
-	logger         *zap.Logger
+	ActivityRepository user.Repository
+	authenticators     []auth.Authenticator
+	required           bool
+	webdavPrefix       string
+	logger             *zap.Logger
 }
 
 // NewAuthMiddleware 创建认证中间件
@@ -68,6 +69,11 @@ func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 			return
 		}
 
+		if !u.Enabled() {
+			http.Error(w, "Account disabled", http.StatusForbidden)
+			return
+		}
+
 		if enricher, ok := authenticator.(auth.ContextEnricher); ok {
 			ctx = enricher.EnrichContext(ctx, credentials)
 		}
@@ -93,7 +99,7 @@ func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 
 		m.logger.Debug("user authenticated", zap.String("username", u.Username))
 
-		next.ServeHTTP(w, r)
+		TrackActivity(w, r, m.ActivityRepository, u.ID, m.logger, false, next.ServeHTTP)
 	})
 }
 

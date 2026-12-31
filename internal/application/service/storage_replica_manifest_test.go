@@ -33,6 +33,21 @@ type memoryStorageReplicaOwners struct {
 	position   repository.StorageOwnerRevision
 }
 
+// Advance the shared generation between the source's first and final checks.
+type advancingReplicaOwners struct {
+	*memoryStorageReplicaOwners
+	checks int
+	next   repository.StorageOwnerRevision
+}
+
+func (r *advancingReplicaOwners) ReplicaPosition(ctx context.Context, id string) (repository.StorageOwnerRevision, error) {
+	r.checks++
+	if r.checks == 2 {
+		r.setPosition(r.next)
+	}
+	return r.memoryStorageReplicaOwners.ReplicaPosition(ctx, id)
+}
+
 func (r *memoryStorageReplicaOwners) Find(_ context.Context, ownerID string) (repository.StorageOwnerAssignment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -397,12 +412,23 @@ func TestStorageReplicaHTTPBaselineThenDeltaTransfersOnlyChangedFile(t *testing.
 	position = repository.StorageOwnerRevision{Revision: "r4", Sequence: 4}
 	sourceOwners.setPosition(position)
 	replicaOwners.setPosition(position)
+	// Even a malformed response must not force a rebuild if the shared
+	// position has already advanced beyond that response.
+	replicaOwners.setPosition(repository.StorageOwnerRevision{Revision: "superseded", Sequence: 5})
+	capture.corruptOneDelta()
+	if err := replica.pullSnapshot(t.Context(), replicaAssignment); !errors.Is(err, errDeltaDeferred) {
+		t.Fatalf("expected superseded delta to be deferred, got %v", err)
+	}
+	if _, got := replicaManifestCurrent(ownerReplicaDirectory); got != version || len(capture.snapshot()) != 3 {
+		t.Fatal("superseded delta changed the published pointer or triggered a rebuild")
+	}
+	replicaOwners.setPosition(position)
 	capture.corruptOneDelta()
 	if err := replica.pullSnapshot(context.Background(), replicaAssignment); err != nil {
 		t.Fatalf("corrupt delta did not recover through a full baseline: %v", err)
 	}
 	transfers = capture.snapshot()
-	if len(transfers) != 4 || transfers[2].mode != "delta" || transfers[3].mode != "full" {
+	if len(transfers) != 5 || transfers[3].mode != "delta" || transfers[4].mode != "full" {
 		t.Fatalf("invalid delta did not trigger full snapshot recovery: %+v", transfers)
 	}
 	current, version = replicaManifestCurrent(ownerReplicaDirectory)
@@ -413,6 +439,33 @@ func TestStorageReplicaHTTPBaselineThenDeltaTransfersOnlyChangedFile(t *testing.
 	if !ok || entry.SHA256 != hashBytes([]byte("third!")) {
 		t.Fatalf("full recovery did not publish latest file content: %+v", entry)
 	}
+
+	t.Run("concurrent write retains base and retries delta", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(ownerDirectory, "small.txt"), []byte("concurrent"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sourceOwners.setPosition(repository.StorageOwnerRevision{Revision: "r4a", Sequence: 5})
+		next := repository.StorageOwnerRevision{Revision: "r4b", Sequence: 6}
+		original := source.owners
+		source.owners = &advancingReplicaOwners{memoryStorageReplicaOwners: sourceOwners, next: next}
+		replica.owners = sourceOwners
+		defer func() { source.owners = original; replica.owners = replicaOwners }()
+		before := len(capture.snapshot())
+		if err := replica.pullSnapshot(t.Context(), replicaAssignment); !errors.Is(err, errDeltaUnconfirmed) {
+			t.Fatalf("expected discarded delta, got %v", err)
+		}
+		if _, got := replicaManifestCurrent(ownerReplicaDirectory); got != version {
+			t.Fatal("discarded delta changed the published pointer")
+		}
+		if err := replica.pullSnapshot(t.Context(), replicaAssignment); err != nil {
+			t.Fatal(err)
+		}
+		got := capture.snapshot()[before:]
+		final, _ := replicaManifestCurrent(ownerReplicaDirectory)
+		if len(got) != 2 || got[0].mode != "delta" || got[1].mode != "delta" || final.Sequence != next.Sequence {
+			t.Fatalf("expected two deltas and no full rebuild, got %v sequence=%d", got, final.Sequence)
+		}
+	})
 
 	t.Run("resume after source restart", func(t *testing.T) {
 		server.Close()
@@ -426,7 +479,7 @@ func TestStorageReplicaHTTPBaselineThenDeltaTransfersOnlyChangedFile(t *testing.
 		if err := os.WriteFile(filepath.Join(ownerDirectory, "small.txt"), []byte("after restart"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		position := repository.StorageOwnerRevision{Revision: "r5", Sequence: 5}
+		position := repository.StorageOwnerRevision{Revision: "r7", Sequence: 7}
 		sourceOwners.setPosition(position)
 		replicaOwners.setPosition(position)
 		mux := http.NewServeMux()
@@ -443,7 +496,7 @@ func TestStorageReplicaHTTPBaselineThenDeltaTransfersOnlyChangedFile(t *testing.
 		recovered, _ := replicaManifestCurrent(ownerReplicaDirectory)
 		file, ok := nextEntry(recovered, "assets/small.txt")
 		records := capture.snapshot()
-		if len(retries) != 0 || recovered.Sequence != 5 || !ok || file.SHA256 != hashBytes([]byte("after restart")) ||
+		if len(retries) != 0 || recovered.Sequence != position.Sequence || !ok || file.SHA256 != hashBytes([]byte("after restart")) ||
 			records[len(records)-1].mode != "delta" {
 			t.Fatalf("failed to resume delta after recovery: sequence=%d transfers=%v", recovered.Sequence, records)
 		}

@@ -64,6 +64,7 @@ func (r *Router) setupClusterMetadataRoutes(mux *http.ServeMux) {
 	// User administration is backed by shared database metadata, so these routes
 	// must be available on every cluster node just like the user info endpoint.
 	if r.adminUserHandler != nil {
+		mux.Handle("/api/v1/admin/users/status", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleStatus)))
 		mux.Handle("/api/v1/admin/users/list", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleList)))
 		mux.Handle("/api/v1/admin/users/create", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleCreate)))
 		mux.Handle("/api/v1/admin/users/update", r.createAdminHandler(http.HandlerFunc(r.adminUserHandler.HandleUpdate)))

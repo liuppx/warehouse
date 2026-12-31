@@ -1213,6 +1213,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 停用、恢复或标记待清理账号
+         * @description 需要管理员权限。待清理仅作为人工复核标记。保护当前操作者和管理员账号。
+         */
+        post: operations["changeAdminUserStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/create": {
         parameters: {
             query?: never;
@@ -2304,6 +2324,8 @@ export interface components {
             permissions: components["schemas"]["Permission"][];
             regex: boolean;
         };
+        /** @enum {string} */
+        AccountStatus: "active" | "disabled" | "pending_deletion";
         AdminUser: {
             /** Format: uuid */
             id: string;
@@ -2321,6 +2343,26 @@ export interface components {
             quota_status: "unlimited" | "over_quota" | "near_limit" | "ok";
             /** Format: double */
             quota_usage_percent?: number;
+            status?: components["schemas"]["AccountStatus"];
+            /** @description 是否为受保护的管理员账号 */
+            protected?: boolean;
+            /** Format: date-time */
+            disabled_at?: string;
+            /**
+             * Format: date-time
+             * @description 上次成功登录时间。缺失表示暂无记录。
+             */
+            last_login_at?: string;
+            /**
+             * Format: date-time
+             * @description 最近成功登录或业务活动时间
+             */
+            last_activity_at?: string;
+            /**
+             * Format: date-time
+             * @description 最近存储写操作时间
+             */
+            last_storage_write_at?: string;
             rules?: components["schemas"]["AdminRule"][];
             created_at?: string;
             updated_at?: string;
@@ -4493,6 +4535,41 @@ export interface operations {
                 };
             };
             403: components["responses"]["LegacyError"];
+        };
+    };
+    changeAdminUserStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    id: string;
+                    expected_status: components["schemas"]["AccountStatus"];
+                    status: components["schemas"]["AccountStatus"];
+                };
+            };
+        };
+        responses: {
+            /** @description 状态已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: components["schemas"]["AccountStatus"];
+                    };
+                };
+            };
+            400: components["responses"]["LegacyError"];
+            403: components["responses"]["LegacyError"];
+            404: components["responses"]["LegacyError"];
+            409: components["responses"]["LegacyError"];
+            503: components["responses"]["LegacyError"];
         };
     };
     createAdminUser: {
