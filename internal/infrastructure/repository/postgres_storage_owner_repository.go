@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 var ErrStorageOwnerUnavailable = errors.New("storage owner assignment is unavailable")
@@ -20,7 +21,8 @@ type StorageOwnerAssignment struct {
 
 type StorageReplicaAssignment struct {
 	StorageOwnerAssignment
-	OwnerID string
+	OwnerID  string
+	Position StorageOwnerRevision
 }
 
 type StorageOwnerRevision struct {
@@ -29,14 +31,21 @@ type StorageOwnerRevision struct {
 }
 
 type PostgresStorageOwnerRepository struct {
-	db     *sql.DB
-	lockDB *sql.DB
+	db         *sql.DB
+	lockDB     *sql.DB
+	afterWrite func(target, ownerID string)
+}
+
+// SetReplicaNotifier is called at startup. The callback must not block.
+func (r *PostgresStorageOwnerRepository) SetReplicaNotifier(notify func(target, ownerID string)) {
+	r.afterWrite = notify
 }
 
 const storageOwnerColumns = `owners.node_id, owners.epoch, owners.directory, COALESCE(owners.replica_node_id, '')`
-const storageOwnerScope = `
-	FROM cluster_storage_owners AS owners JOIN users ON users.id = owners.owner_user_id
-	WHERE NOT owners.frozen AND owners.directory = users.directory`
+const storageOwnerFrom = `
+	FROM cluster_storage_owners AS owners JOIN users ON users.id = owners.owner_user_id`
+const storageOwnerWhere = ` WHERE NOT owners.frozen AND owners.directory = users.directory`
+const storageOwnerScope = storageOwnerFrom + storageOwnerWhere
 const storageOwnerQuery = `SELECT ` + storageOwnerColumns + storageOwnerScope + ` AND owners.owner_user_id = $1`
 
 func NewPostgresStorageOwnerRepository(db, lockDB *sql.DB) *PostgresStorageOwnerRepository {
@@ -53,9 +62,19 @@ func (r *PostgresStorageOwnerRepository) Find(ctx context.Context, ownerID strin
 	return assignment, err
 }
 
-func (r *PostgresStorageOwnerRepository) ListReplicaAssignments(ctx context.Context, nodeID string) ([]StorageReplicaAssignment, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT owners.owner_user_id, `+storageOwnerColumns+storageOwnerScope+
-		` AND owners.replica_node_id = $1 ORDER BY owners.owner_user_id`, nodeID)
+func (r *PostgresStorageOwnerRepository) ListReplicaAssignments(ctx context.Context, nodeID string, ownerIDs ...string) ([]StorageReplicaAssignment, error) {
+	// The position is a scheduling hint only. Publication still pins the assignment
+	// and checks the live revision after the transfer.
+	query := `SELECT owners.owner_user_id, ` + storageOwnerColumns + `,
+        COALESCE(r.revision, ''), COALESCE(r.sequence, 0)` + storageOwnerFrom +
+		` LEFT JOIN cluster_storage_revisions r ON r.owner_user_id = owners.owner_user_id` +
+		storageOwnerWhere + ` AND owners.replica_node_id = $1`
+	args := []any{nodeID}
+	if len(ownerIDs) > 0 {
+		query += ` AND owners.owner_user_id = ANY($2)`
+		args = append(args, pq.Array(ownerIDs))
+	}
+	rows, err := r.db.QueryContext(ctx, query+` ORDER BY owners.owner_user_id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +82,7 @@ func (r *PostgresStorageOwnerRepository) ListReplicaAssignments(ctx context.Cont
 	var assignments []StorageReplicaAssignment
 	for rows.Next() {
 		var a StorageReplicaAssignment
-		if err := rows.Scan(&a.OwnerID, &a.NodeID, &a.Epoch, &a.Directory, &a.ReplicaNodeID); err != nil {
+		if err := rows.Scan(&a.OwnerID, &a.NodeID, &a.Epoch, &a.Directory, &a.ReplicaNodeID, &a.Position.Revision, &a.Position.Sequence); err != nil {
 			return nil, err
 		}
 		assignments = append(assignments, a)
@@ -187,6 +206,12 @@ func (r *PostgresStorageOwnerRepository) pin(ctx context.Context, ownerID string
 		if err != nil {
 			release()
 			return nil, err
+		}
+		if notify := r.afterWrite; notify != nil {
+			return func() {
+				release()
+				notify(current.ReplicaNodeID, ownerID)
+			}, nil
 		}
 	}
 	return release, nil

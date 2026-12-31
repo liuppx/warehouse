@@ -35,6 +35,8 @@ const (
 )
 
 type StorageReplica struct {
+	signals   ReplicaSignals
+	outgoing  chan replicaHint
 	cfg       *config.Config
 	owners    storageReplicaOwnerRepository
 	nodes     repository.ClusterNodeRepository
@@ -46,7 +48,7 @@ type StorageReplica struct {
 
 type storageReplicaOwnerRepository interface {
 	Find(context.Context, string) (repository.StorageOwnerAssignment, error)
-	ListReplicaAssignments(context.Context, string) ([]repository.StorageReplicaAssignment, error)
+	ListReplicaAssignments(context.Context, string, ...string) ([]repository.StorageReplicaAssignment, error)
 	ReplicaPosition(context.Context, string) (repository.StorageOwnerRevision, error)
 	ReplicaRevision(context.Context, string) (string, error)
 	PinSnapshot(context.Context, string, repository.StorageOwnerAssignment) (func(), error)
@@ -152,7 +154,7 @@ func (s *StorageReplica) serveLegacySnapshot(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", tag)
 	if r.Header.Get("If-None-Match") == tag {
-		s.logger.Info("owner replica generation is current",
+		s.logger.Debug("owner replica generation is current",
 			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
 			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
 			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", 0),
@@ -265,7 +267,7 @@ func (s *StorageReplica) serveSnapshotV2(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", "\""+version+"\"")
 	if baseVersion == version {
-		s.logger.Info("owner replica generation is current",
+		s.logger.Debug("owner replica generation is current",
 			zap.String("owner_hash", s.ownerLogPseudonym(string(ownerID))),
 			zap.String("source_node", assignment.NodeID), zap.String("target_node", peer),
 			zap.Int64("base_sequence", position.Sequence), zap.Int64("sequence", position.Sequence),
@@ -444,23 +446,6 @@ func (s *StorageReplica) snapshotRevision(ctx context.Context, ownerID string, a
 	return s.owners.ReplicaRevision(ctx, ownerID)
 }
 
-func (s *StorageReplica) Run(ctx context.Context) {
-	// Only this worker owns the retry state. The inbound snapshot handler
-	// and foreground operations never wait for a peer to recover.
-	retries := make(map[string]replicaSourceRetry)
-	round := time.Now()
-	ticker := time.NewTicker(s.cfg.Node.ReplicaInterval)
-	defer ticker.Stop()
-	for {
-		s.syncReplicas(ctx, retries, round)
-		select {
-		case <-ctx.Done():
-			return
-		case round = <-ticker.C:
-		}
-	}
-}
-
 type replicaSourceRetry struct {
 	next  time.Time
 	delay time.Duration
@@ -468,34 +453,46 @@ type replicaSourceRetry struct {
 
 var errDeltaDeferred = errors.New("delta deferred until next sync")
 
-func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]replicaSourceRetry, round time.Time) {
+func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]replicaSourceRetry, round time.Time, ownerIDs ...string) []repository.StorageReplicaAssignment {
+	startedRound := time.Now()
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	assignments, err := s.owners.ListReplicaAssignments(lookupCtx, s.cfg.Node.ID)
+	assignments, err := s.owners.ListReplicaAssignments(lookupCtx, s.cfg.Node.ID, ownerIDs...)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.Warn("list storage replica assignments failed", zap.Error(err))
 		}
-		return
+		return nil
 	}
+	full := len(ownerIDs) == 0
+	var current, attempts, skipped, failed, deferred int
 	remaining := make(map[string]int)
 	for _, a := range assignments {
 		remaining[a.NodeID]++
 	}
-	for id := range retries {
-		if remaining[id] == 0 {
-			delete(retries, id)
+	if full {
+		for id := range retries {
+			if remaining[id] == 0 {
+				delete(retries, id)
+			}
 		}
 	}
 	for _, assignment := range assignments {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		source := assignment.NodeID
-		retry, paused := retries[source]
-		if paused && round.Before(retry.next) {
+		if s.replicaCurrent(assignment) {
+			current++
+			remaining[source]--
 			continue
 		}
+		retry, paused := retries[source]
+		if paused && round.Before(retry.next) {
+			skipped++
+			continue
+		}
+		attempts++
 		started := time.Now()
 		var err error
 		if paused {
@@ -505,9 +502,10 @@ func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]re
 			err = s.pullSnapshot(ctx, assignment)
 		}
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if errors.Is(err, ErrReplicationPeerUnavailable) {
+			failed++
 			delay := min(s.cfg.Node.ReplicaInterval, time.Minute)
 			if paused {
 				delay = min(2*retry.delay, time.Minute)
@@ -524,7 +522,12 @@ func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]re
 				zap.String("target_node", s.cfg.Node.ID), zap.Int("pending_owners", remaining[source]))
 		}
 		remaining[source]--
-		if err != nil && !errors.Is(err, errDeltaDeferred) {
+		if errors.Is(err, errDeltaDeferred) {
+			deferred++
+			continue
+		}
+		if err != nil {
+			failed++
 			directory := filepath.Join(s.directory.Name(), snapshotHash([]byte(assignment.OwnerID)))
 			base, _ := replicaManifestCurrent(directory)
 			position, positionErr := s.owners.ReplicaPosition(ctx, assignment.OwnerID)
@@ -539,6 +542,13 @@ func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]re
 				zap.String("mode", "unknown"), zap.String("result", "retry"), zap.Error(err))
 		}
 	}
+	if full {
+		s.logger.Info("replica reconciliation", zap.String("target_node", s.cfg.Node.ID),
+			zap.Int("assigned", len(assignments)), zap.Int("current", current), zap.Int("attempted", attempts),
+			zap.Int("backoff_skipped", skipped), zap.Int("deferred", deferred), zap.Int("failed", failed),
+			zap.Duration("duration", time.Since(startedRound)))
+	}
+	return assignments
 }
 
 func (s *StorageReplica) replicaSource(ctx context.Context, id string) (*cluster.Node, error) {
@@ -615,6 +625,13 @@ func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository
 		}
 		base, baseVersion = replicaManifest{}, ""
 	}
+	// An invalid local manifest must not turn into a 304 just because its
+	// pointer still names the version advertised by the source.
+	basePosition := repository.StorageOwnerRevision{Revision: base.Revision, Sequence: base.Sequence}
+	if baseVersion != "" && (!validReplicaBaseline(directory, base.BaseArchiveVersion) ||
+		validateReplicaManifestPosition(s.cfg.Node.ForwardingSecret, assignment.OwnerID, assignment.StorageOwnerAssignment, basePosition, base) != nil) {
+		base, baseVersion = replicaManifest{}, ""
+	}
 	ownerToken := base64.RawURLEncoding.EncodeToString([]byte(assignment.OwnerID))
 	encoded := ownerToken
 	if baseVersion != "" {
@@ -631,7 +648,7 @@ func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository
 	}
 	if resp.StatusCode == http.StatusNotModified && baseVersion != "" {
 		_ = resp.Body.Close()
-		s.logger.Info("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+		s.logger.Debug("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
 			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
 			zap.Int64("base_sequence", base.Sequence), zap.Int64("sequence", base.Sequence),
 			zap.String("mode", "not_modified"), zap.String("result", "not_modified"),
@@ -770,7 +787,7 @@ func (s *StorageReplica) pullLegacySnapshot(ctx context.Context, advertiseURL st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && current != "" {
-		s.logger.Info("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
+		s.logger.Debug("owner replica is current", zap.String("owner_hash", s.ownerLogPseudonym(assignment.OwnerID)),
 			zap.String("source_node", assignment.NodeID), zap.String("target_node", s.cfg.Node.ID),
 			zap.Int64("base_sequence", -1), zap.Int64("sequence", -1), zap.Int64("bytes", counter.bytes),
 			zap.Duration("duration", time.Since(started)), zap.String("mode", "legacy_not_modified"),
