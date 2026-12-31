@@ -413,6 +413,41 @@ func TestStorageReplicaHTTPBaselineThenDeltaTransfersOnlyChangedFile(t *testing.
 	if !ok || entry.SHA256 != hashBytes([]byte("third!")) {
 		t.Fatalf("full recovery did not publish latest file content: %+v", entry)
 	}
+
+	t.Run("resume after source restart", func(t *testing.T) {
+		server.Close()
+		replicaConfig.Node.ReplicaInterval = 10 * time.Second
+		retries := make(map[string]replicaSourceRetry)
+		now := time.Now()
+		replica.syncReplicas(t.Context(), retries, now)
+		if len(retries) != 1 {
+			t.Fatal("connection refused did not pause this source")
+		}
+		if err := os.WriteFile(filepath.Join(ownerDirectory, "small.txt"), []byte("after restart"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		position := repository.StorageOwnerRevision{Revision: "r5", Sequence: 5}
+		sourceOwners.setPosition(position)
+		replicaOwners.setPosition(position)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/v1/public/health/readiness", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"status":"ready"}`)
+		})
+		mux.Handle(StorageReplicaPath, source.Handler())
+		restarted := httptest.NewServer(mux)
+		defer restarted.Close()
+		peer := replica.nodes.(memoryClusterNodes)[assignment.NodeID]
+		peer.AdvertiseURL = restarted.URL
+		peer.LastHeartbeatAt = time.Now()
+		replica.syncReplicas(t.Context(), retries, now.Add(10*time.Second))
+		recovered, _ := replicaManifestCurrent(ownerReplicaDirectory)
+		file, ok := nextEntry(recovered, "assets/small.txt")
+		records := capture.snapshot()
+		if len(retries) != 0 || recovered.Sequence != 5 || !ok || file.SHA256 != hashBytes([]byte("after restart")) ||
+			records[len(records)-1].mode != "delta" {
+			t.Fatalf("failed to resume delta after recovery: sequence=%d transfers=%v", recovered.Sequence, records)
+		}
+	})
 }
 
 func TestOwnerPseudonymRequiresClusterSecret(t *testing.T) {

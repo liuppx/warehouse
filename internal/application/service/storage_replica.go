@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yeying-community/warehouse/internal/domain/cluster"
 	"github.com/yeying-community/warehouse/internal/infrastructure/atomicfile"
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
@@ -443,19 +445,28 @@ func (s *StorageReplica) snapshotRevision(ctx context.Context, ownerID string, a
 }
 
 func (s *StorageReplica) Run(ctx context.Context) {
+	// Only this worker owns the retry state. The inbound snapshot handler
+	// and foreground operations never wait for a peer to recover.
+	retries := make(map[string]replicaSourceRetry)
+	round := time.Now()
 	ticker := time.NewTicker(s.cfg.Node.ReplicaInterval)
 	defer ticker.Stop()
 	for {
-		s.syncReplicas(ctx)
+		s.syncReplicas(ctx, retries, round)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case round = <-ticker.C:
 		}
 	}
 }
 
-func (s *StorageReplica) syncReplicas(ctx context.Context) {
+type replicaSourceRetry struct {
+	next  time.Time
+	delay time.Duration
+}
+
+func (s *StorageReplica) syncReplicas(ctx context.Context, retries map[string]replicaSourceRetry, round time.Time) {
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	assignments, err := s.owners.ListReplicaAssignments(lookupCtx, s.cfg.Node.ID)
 	cancel()
@@ -465,13 +476,53 @@ func (s *StorageReplica) syncReplicas(ctx context.Context) {
 		}
 		return
 	}
+	remaining := make(map[string]int)
+	for _, a := range assignments {
+		remaining[a.NodeID]++
+	}
+	for id := range retries {
+		if remaining[id] == 0 {
+			delete(retries, id)
+		}
+	}
 	for _, assignment := range assignments {
 		if ctx.Err() != nil {
 			return
 		}
+		source := assignment.NodeID
+		retry, paused := retries[source]
+		if paused && round.Before(retry.next) {
+			continue
+		}
 		started := time.Now()
-		err := s.pullSnapshot(ctx, assignment)
-		if err != nil && ctx.Err() == nil {
+		var err error
+		if paused {
+			err = s.probeReplicaSource(ctx, source)
+		}
+		if err == nil {
+			err = s.pullSnapshot(ctx, assignment)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, ErrReplicationPeerUnavailable) {
+			delay := min(s.cfg.Node.ReplicaInterval, time.Minute)
+			if paused {
+				delay = min(2*retry.delay, time.Minute)
+			}
+			retries[source] = replicaSourceRetry{next: round.Add(delay), delay: delay}
+			s.logger.Warn("replica source unavailable", zap.String("source_node", source),
+				zap.String("target_node", s.cfg.Node.ID), zap.Int("deferred_owners", remaining[source]),
+				zap.Duration("retry_after", delay), zap.String("result", "backoff"), zap.Error(err))
+			continue
+		}
+		if paused {
+			delete(retries, source)
+			s.logger.Info("replica source ready", zap.String("source_node", source),
+				zap.String("target_node", s.cfg.Node.ID), zap.Int("pending_owners", remaining[source]))
+		}
+		remaining[source]--
+		if err != nil {
 			directory := filepath.Join(s.directory.Name(), snapshotHash([]byte(assignment.OwnerID)))
 			base, _ := replicaManifestCurrent(directory)
 			position, positionErr := s.owners.ReplicaPosition(ctx, assignment.OwnerID)
@@ -488,20 +539,55 @@ func (s *StorageReplica) syncReplicas(ctx context.Context) {
 	}
 }
 
+func (s *StorageReplica) replicaSource(ctx context.Context, id string) (*cluster.Node, error) {
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, 3*time.Second)
+	node, err := s.nodes.Get(lookupCtx, id)
+	cancelLookup()
+	if errors.Is(err, cluster.ErrNodeNotFound) {
+		return nil, ErrReplicationPeerUnavailable
+	}
+	if err != nil {
+		return nil, err
+	}
+	if node == nil || node.Role != "cluster" || !node.Healthy(time.Now(), defaultClusterNodeStaleness) {
+		return nil, ErrReplicationPeerUnavailable
+	}
+	if err := config.ValidateClusterNodeURL(node.AdvertiseURL); err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+// A fresh heartbeat alone can outlive the source process during a restart.
+func (s *StorageReplica) probeReplicaSource(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	node, err := s.replicaSource(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w: probe lookup failed", ErrReplicationPeerUnavailable)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(node.AdvertiseURL, "/")+"/api/v1/public/health/readiness", nil)
+	if err != nil {
+		return ErrReplicationPeerUnavailable
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: probe failed", ErrReplicationPeerUnavailable)
+	}
+	defer resp.Body.Close()
+	var result struct{ Status string }
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result) != nil || result.Status != "ready" {
+		return fmt.Errorf("%w: readiness HTTP %d", ErrReplicationPeerUnavailable, resp.StatusCode)
+	}
+	return nil
+}
+
 func (s *StorageReplica) pullSnapshot(ctx context.Context, assignment repository.StorageReplicaAssignment) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Node.ReplicaTimeout)
 	defer cancel()
 	requestStarted := time.Now()
-	lookupCtx, cancelLookup := context.WithTimeout(ctx, 3*time.Second)
-	node, err := s.nodes.Get(lookupCtx, assignment.NodeID)
-	cancelLookup()
+	node, err := s.replicaSource(ctx, assignment.NodeID)
 	if err != nil {
-		return err
-	}
-	if node == nil || node.Role != "cluster" || !node.Healthy(time.Now(), defaultClusterNodeStaleness) {
-		return ErrReplicationPeerUnavailable
-	}
-	if err := config.ValidateClusterNodeURL(node.AdvertiseURL); err != nil {
 		return err
 	}
 	directory := filepath.Join(s.directory.Name(), snapshotHash([]byte(assignment.OwnerID)))
@@ -598,6 +684,12 @@ func (s *StorageReplica) replicaRequest(ctx context.Context, advertiseURL, owner
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
+		// A failed dial applies to all owners at this origin. Transfer
+		// timeouts, bad snapshots and HTTP errors may affect just one owner.
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return nil, nil, fmt.Errorf("%w: %w", ErrReplicationPeerUnavailable, op)
+		}
 		return nil, nil, err
 	}
 	counter := &replicaCountingReadCloser{ReadCloser: resp.Body}
