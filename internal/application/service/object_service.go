@@ -83,6 +83,13 @@ func (s *ObjectService) SetShareReferences(cfg *config.Config, userShareRepo rep
 	s.publicShareRepo = publicShareRepo
 }
 
+// A reservation can still roll back. Wake the checker only after commit.
+func notifyQuotaCommit(repo user.Repository, username string) {
+	if notifier, ok := repo.(interface{ NotifyQuotaChanged(string) }); ok {
+		notifier.NotifyQuotaChanged(username)
+	}
+}
+
 type quotaReserveRepository interface {
 	ReserveUsedSpaceDelta(context.Context, string, int64) (int64, error)
 	ReleaseUsedSpaceDelta(context.Context, string, int64) error
@@ -229,6 +236,7 @@ func (s *ObjectService) putForUserWithOptions(ctx context.Context, owner *user.U
 	}
 	if reserved {
 		owner.UpdateUsedSpace(reservedUsed)
+		notifyQuotaCommit(s.userRepo, owner.Username)
 	} else if s.userRepo != nil && delta != 0 {
 		used, err := s.userRepo.UpdateUsedSpaceDelta(ctx, owner.Username, delta)
 		if err != nil {

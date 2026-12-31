@@ -78,7 +78,7 @@ func (h *QuotaHandler) GetUserQuota(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.notificationService != nil {
-		if err := h.notificationService.EnsureUserQuotaNotification(r.Context(), u, quotaInfo.Quota, quotaInfo.Used); err != nil {
+		if err := h.notificationService.EnsureUserQuotaNotification(r.Context(), u.ID); err != nil {
 			h.logger.Warn("failed to ensure user quota notification",
 				zap.String("username", u.Username),
 				zap.Error(err))

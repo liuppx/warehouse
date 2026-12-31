@@ -31,7 +31,7 @@ func TestSenderPublishNotificationSendsSignedPusherEvent(t *testing.T) {
 			t.Fatalf("decode body: %v", err)
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"code":200,"data":{"accepted":true}}`))
+		_, _ = w.Write([]byte(`{"code":0,"data":{"eventId":"evt-1","accepted":true,"persisted":true}}`))
 	}))
 	defer server.Close()
 
@@ -84,5 +84,33 @@ func TestSenderPublishNotificationSendsSignedPusherEvent(t *testing.T) {
 	}
 	if gotSignature != expected || !strings.HasPrefix(gotSignature, "sha256=") {
 		t.Fatalf("signature = %q, want %q", gotSignature, expected)
+	}
+}
+
+func TestNodeRequiresAcceptanceOfThisPersistentEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response string
+		ok       bool
+	}{
+		{"new", `{"code":0,"data":{"eventId":"evt","accepted":true,"persisted":true}}`, true},
+		{"retry", `{"code":0,"data":{"eventId":"evt","accepted":true,"persisted":true,"idempotent":true}}`, true},
+		{"proxy", `<html>ok</html>`, false},
+		{"not accepted", `{"code":0,"data":{"eventId":"evt","accepted":false,"persisted":true}}`, false},
+		{"not persisted", `{"code":0,"data":{"eventId":"evt","accepted":true,"persisted":false}}`, false},
+		{"wrong event", `{"code":0,"data":{"eventId":"other","accepted":true,"persisted":true}}`, false},
+		{"application error", `{"code":400,"data":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(tc.response))
+			}))
+			defer server.Close()
+			sender := NewSender(config.EmailConfig{NodeEmailEnabled: true, NodeURL: server.URL, PusherAppID: "app", PusherKey: "test", PusherSecret: "test"}, zap.NewNop())
+			err := sender.PublishNotification(context.Background(), service.NotificationEmailEvent{EventID: "evt", Recipients: []string{"test-user"}, Persist: true})
+			if (err == nil) != tc.ok {
+				t.Fatalf("expected accepted=%v, error=%v", tc.ok, err)
+			}
+		})
 	}
 }

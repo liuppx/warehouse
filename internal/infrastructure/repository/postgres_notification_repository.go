@@ -13,7 +13,7 @@ import (
 type NotificationRepository interface {
 	Create(ctx context.Context, item *notification.Notification) error
 	UpsertByDedupeKey(ctx context.Context, item *notification.Notification) error
-	FindActiveForUserByTypeSeverityAction(ctx context.Context, userID, notificationType, severity, actionURL string) (*notification.Notification, error)
+	SyncQuota(context.Context, string, func(QuotaState) QuotaPlan) error
 	ListForUser(ctx context.Context, userID string, limit int) ([]*notification.Notification, error)
 	ListForRole(ctx context.Context, role string, limit int) ([]*notification.Notification, error)
 	UnreadCountForUser(ctx context.Context, userID string) (int, error)
@@ -70,6 +70,12 @@ func (r *PostgresNotificationRepository) UpsertByDedupeKey(ctx context.Context, 
 	if strings.TrimSpace(item.DedupeKey) == "" {
 		return r.Create(ctx, item)
 	}
+	return upsertNotification(ctx, r.db, item)
+}
+
+func upsertNotification(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, item *notification.Notification) error {
 	query := `
 		INSERT INTO notifications (
 			id, recipient_user_id, recipient_role, type, title, content, severity, action_url, dedupe_key, created_at, expires_at
@@ -80,8 +86,10 @@ func (r *PostgresNotificationRepository) UpsertByDedupeKey(ctx context.Context, 
 			severity = EXCLUDED.severity,
 			action_url = EXCLUDED.action_url,
 			expires_at = EXCLUDED.expires_at
+		WHERE (notifications.title,notifications.content,notifications.severity,notifications.action_url,notifications.expires_at)
+		IS DISTINCT FROM (EXCLUDED.title,EXCLUDED.content,EXCLUDED.severity,EXCLUDED.action_url,EXCLUDED.expires_at)
 	`
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := db.ExecContext(ctx, query,
 		item.ID,
 		nullString(item.RecipientUserID),
 		item.RecipientRole,
@@ -100,41 +108,53 @@ func (r *PostgresNotificationRepository) UpsertByDedupeKey(ctx context.Context, 
 	return nil
 }
 
-func (r *PostgresNotificationRepository) FindActiveForUserByTypeSeverityAction(ctx context.Context, userID, notificationType, severity, actionURL string) (*notification.Notification, error) {
-	query := `
-		SELECT id, recipient_user_id, recipient_role, type, title, content, severity, action_url, dedupe_key, read_at, created_at, expires_at
-		FROM notifications
-		WHERE recipient_user_id = $1
-			AND type = $2
-			AND severity = $3
-			AND action_url = $4
-			AND (expires_at IS NULL OR expires_at > NOW())
-		ORDER BY created_at DESC
-		LIMIT 1
-	`
-	rows, err := r.db.QueryContext(ctx, query, userID, notificationType, severity, actionURL)
+// Only Warehouse-generated share dedupe keys can be expired by the repair.
+// Match the same live grants and membership as ListReceivedResources. Keep the
+// predicate in both reads so revocations and expiry need no maintenance window.
+const staleShare = `(
+	n.type='share' AND n.recipient_role='user' AND n.recipient_user_id IS NOT NULL
+	AND n.dedupe_key IS NOT NULL
+	AND n.dedupe_key='share:user:'||split_part(n.dedupe_key,':',3)||':'||n.recipient_user_id
+	AND split_part(n.dedupe_key,':',3)<>''
+	AND NOT EXISTS (
+		SELECT 1 FROM internal_share_grants g
+		JOIN internal_share_audiences a ON a.grant_id=g.id
+		WHERE g.legacy_share_id=split_part(n.dedupe_key,':',3)
+			AND g.status='active' AND (g.expires_at IS NULL OR g.expires_at>NOW())
+			AND (
+				a.audience_type='all_users'
+				OR (a.audience_type='user' AND a.source_group_id IS NULL AND a.target_user_id=n.recipient_user_id)
+				OR EXISTS (
+					SELECT 1 FROM users u JOIN group_members gm ON gm.group_id=a.source_group_id
+						AND gm.status='active' AND lower(gm.wallet_address)=lower(u.wallet_address)
+					WHERE u.id=n.recipient_user_id AND trim(u.wallet_address)<>''
+				)
+			)
+	)
+)`
+
+func (r *PostgresNotificationRepository) ExpireStaleShares(ctx context.Context, apply bool) (int64, error) {
+	const filter = ` WHERE (n.expires_at IS NULL OR n.expires_at>NOW()) AND ` + staleShare
+	if !apply {
+		var n int64
+		err := r.db.QueryRowContext(ctx, "SELECT count(*) FROM notifications n"+filter).Scan(&n)
+		return n, err
+	}
+	res, err := r.db.ExecContext(ctx, "UPDATE notifications n SET expires_at=NOW()"+filter)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find active notification: %w", err)
+		return 0, err
 	}
-	defer rows.Close()
-	items, err := scanNotifications(rows)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		return nil, nil
-	}
-	return items[0], nil
+	return res.RowsAffected()
 }
 
 func (r *PostgresNotificationRepository) ListForUser(ctx context.Context, userID string, limit int) ([]*notification.Notification, error) {
 	limit = normalizeNotificationLimit(limit)
 	query := `
 		SELECT id, recipient_user_id, recipient_role, type, title, content, severity, action_url, dedupe_key, read_at, created_at, expires_at
-		FROM notifications
+		FROM notifications n
 		WHERE
 			(recipient_user_id = $1 OR recipient_role = 'all')
-			AND (expires_at IS NULL OR expires_at > NOW())
+			AND (expires_at IS NULL OR expires_at > NOW()) AND NOT ` + staleShare + `
 		ORDER BY created_at DESC
 		LIMIT $2
 	`
@@ -166,10 +186,10 @@ func (r *PostgresNotificationRepository) ListForRole(ctx context.Context, role s
 func (r *PostgresNotificationRepository) UnreadCountForUser(ctx context.Context, userID string) (int, error) {
 	query := `
 		SELECT COUNT(*)::INT
-		FROM notifications
+		FROM notifications n
 		WHERE (recipient_user_id = $1 OR recipient_role = 'all')
 			AND read_at IS NULL
-			AND (expires_at IS NULL OR expires_at > NOW())
+			AND (expires_at IS NULL OR expires_at > NOW()) AND NOT ` + staleShare + `
 	`
 	var count int
 	if err := r.db.QueryRowContext(ctx, query, userID).Scan(&count); err != nil {

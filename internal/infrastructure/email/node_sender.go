@@ -39,7 +39,7 @@ func NewSender(cfg config.EmailConfig, logger *zap.Logger) *Sender {
 	return &Sender{
 		cfg:    cfg,
 		logger: logger,
-		client: &http.Client{Timeout: timeout},
+		client: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -129,8 +129,24 @@ func (s *Sender) PublishNotification(ctx context.Context, event service.Notifica
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("node email pusher returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return fmt.Errorf("node email pusher returned %d", resp.StatusCode)
+	}
+	var ack struct {
+		Code *int
+		Data struct {
+			Accepted  bool
+			Persisted bool
+			EventID   string
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	if err != nil || len(raw) > 65536 || json.Unmarshal(raw, &ack) != nil {
+		return errors.New("invalid node pusher response")
+	}
+	if ack.Code == nil || (*ack.Code != 0 && *ack.Code != 200) ||
+		!ack.Data.Accepted || ack.Data.EventID != body["eventId"] ||
+		(event.Persist && !ack.Data.Persisted) {
+		return errors.New("node did not acknowledge the published event")
 	}
 	return nil
 }
@@ -159,6 +175,8 @@ func canonicalJSON(value any) (string, error) {
 		return "false", nil
 	case int:
 		return strconv.FormatInt(int64(v), 10), nil
+	case json.Number:
+		return v.String(), nil
 	case int64:
 		return strconv.FormatInt(v, 10), nil
 	case float64:

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 928" width="1120" height="928" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">Warehouse 双入口高可用部署目标</title>
+  <desc id="description">示例采用独立冗余公网网关，将 HTTPS 转发到一个内网虚拟 IP。初始由入口 A 持有，故障后由入口 B 接管。两台 Nginx 均可访问两个 Warehouse 实例。实例通过内网转发请求和异步复制，使用各自的本地盘，共享可切换的 PostgreSQL 和 Redis 服务。入口切换不改变用户数据归属。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size: 18px; fill: #33465b; text-anchor: middle }
+      .heading { font-size: 29px; font-weight: 700; fill: #102d49 }
+      .label { font-size: 22px; font-weight: 600; fill: #102d49 }
+      .note { font-size: 16px; fill: #52657a }
+      .live { fill: #006d60; font-weight: 600 }
+      .swap { fill: #924c07; font-weight: 600 }
+      .card { fill: #fff; stroke: #b6c8d9; stroke-width: 1.5 }
+      .route { fill: none; stroke: #315a84; stroke-width: 2.5; marker-end: url(#blue) }
+      .peer { fill: none; stroke: #607389; stroke-width: 2; marker-start: url(#gray); marker-end: url(#gray) }
+      .standby { fill: none; stroke: #b86410; stroke-width: 2.5; stroke-dasharray: 8 6; marker-end: url(#amber) }
+    </style>
+    <marker id="blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#315a84"/></marker>
+    <marker id="green" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#007d6c"/></marker>
+    <marker id="amber" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#b86410"/></marker>
+    <marker id="gray" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0 8 4 0 8Z" fill="#607389"/></marker>
+  </defs>
+  <rect width="1120" height="928" rx="18" fill="#f6f9fc"/>
+  <text x="40" y="50" class="heading" style="text-anchor:start">Warehouse 双入口高可用部署</text>
+  <rect x="847" y="21" width="233" height="39" rx="19" fill="#e0eaf6"/>
+  <text x="963" y="47" class="note" style="fill:#234d76;font-weight:600">目标方案 · 生产未启用</text>
+
+  <!-- The public address must remain reachable independently of either host. -->
+  <rect x="40" y="84" width="402" height="94" rx="12" class="card"/>
+  <text x="241" y="122" class="label">浏览器 · WebDAV · S3 客户端</text>
+  <text x="241" y="154">访问原服务域名</text>
+  <path class="route" d="M442 131H676"/>
+  <text x="560" y="118" class="note">HTTPS</text>
+  <rect x="680" y="84" width="400" height="94" rx="12" class="card"/>
+  <text x="880" y="122" class="label">独立冗余公网网关</text>
+  <text x="880" y="154">任一入口主机离线时仍可达</text>
+  <path class="route" d="M880 178V208H560V235"/>
+  <text x="746" y="230" class="note">将公网流量转到 VIP</text>
+
+  <rect x="332" y="239" width="456" height="84" rx="14" fill="#103752"/>
+  <text x="560" y="274" class="label" style="fill:#fff">内网虚拟 IP（VIP）</text>
+  <text x="560" y="303" style="fill:#d8edf8">同一时刻仅一个入口持有</text>
+  <path d="M332 281H238V390" fill="none" stroke="#007d6c" stroke-width="3" marker-end="url(#green)"/>
+  <path class="standby" d="M788 281H882V390"/>
+  <text x="166" y="344" class="live">正常路径</text>
+  <text x="970" y="344" class="swap">故障后接管</text>
+
+  <!-- Each column represents one host. Both backends serve requests. -->
+  <rect x="40" y="394" width="396" height="106" rx="12" fill="#e0f5ef" stroke="#007d6c" stroke-width="2"/>
+  <rect x="684" y="394" width="396" height="106" rx="12" fill="#fff5e6" stroke="#b86410" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="238" y="434" class="label">入口 A · 初始持有 VIP</text>
+  <text x="882" y="434" class="label">入口 B · 等待接管</text>
+  <text x="238" y="472">Nginx + Keepalived</text>
+  <text x="882" y="472">Nginx + Keepalived</text>
+  <path class="peer" d="M443 447H677"/>
+  <text x="560" y="430">VRRP 选举</text>
+  <text x="560" y="475" class="note">两端检查本机代理</text>
+  <path class="route" d="M238 500V536"/>
+  <path class="standby" d="M882 500V536"/>
+  <rect x="40" y="540" width="1040" height="54" rx="10" fill="#dfeaf7"/>
+  <text x="560" y="574" style="font-weight:600;fill:#234d76">两台 Nginx 各自配置相同的上游池，将流量分给健康的 Warehouse 实例</text>
+  <path class="route" d="M238 594V630"/>
+  <path class="route" d="M882 594V630"/>
+
+  <rect x="40" y="634" width="396" height="104" rx="12" class="card"/>
+  <rect x="684" y="634" width="396" height="104" rx="12" class="card"/>
+  <text x="238" y="674" class="label">warehouse-node-0001</text>
+  <text x="882" y="674" class="label">warehouse-node-0002</text>
+  <text x="238" y="711">本地盘 A · 业务文件与另一节点的副本</text>
+  <text x="882" y="711">本地盘 B · 业务文件与另一节点的副本</text>
+  <path class="peer" d="M443 686H677"/>
+  <text x="560" y="670">内网请求转发</text>
+  <text x="560" y="715">异步增量复制</text>
+  <path class="route" d="M238 738V773"/>
+  <path class="route" d="M882 738V773"/>
+  <rect x="40" y="777" width="1040" height="68" rx="12" fill="#e8edf3" stroke="#c2cedb"/>
+  <text x="560" y="805" style="font-weight:600">两节点共享的服务均需独立容灾</text>
+  <text x="560" y="831" class="note">PostgreSQL 管理权限、配额和存储归属　·　Redis 保存短期登录状态</text>
+  <text x="560" y="894" class="label" style="font-size:19px">VIP 切换恢复新连接。离线节点负责的数据仍需等待节点恢复或人工接管。</text>
+</svg>

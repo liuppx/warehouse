@@ -415,6 +415,7 @@ func (s *UploadSessionService) CompleteWithGuard(ctx context.Context, uploader *
 	}
 	if reserved {
 		_ = target.Owner.UpdateUsedSpace(reservedUsed)
+		notifyQuotaCommit(s.userRepo, target.Owner.Username)
 	} else if s.userRepo != nil && delta != 0 {
 		used, err := s.userRepo.UpdateUsedSpaceDelta(ctx, target.Owner.Username, delta)
 		if err != nil {

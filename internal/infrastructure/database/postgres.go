@@ -427,6 +427,29 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			expires_at TIMESTAMP NULL
 		)`,
 
+		// One active episode per account, independent of inbox preferences.
+		`CREATE TABLE IF NOT EXISTS quota_notification_episodes (
+			user_id VARCHAR(50) PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			severity TEXT NOT NULL,
+			dedupe_key TEXT UNIQUE NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS notification_outbox (
+			event_id TEXT PRIMARY KEY,
+			user_id VARCHAR(50) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			payload JSONB,
+			status TEXT NOT NULL DEFAULT 'pending'
+				CHECK (status IN ('pending','sending','published','failed','cancelled')),
+			attempts INTEGER NOT NULL DEFAULT 0,
+			available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			lease_token TEXT,
+			last_error TEXT,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_notification_outbox_due
+			ON notification_outbox(available_at,event_id) WHERE status IN ('pending','sending')`,
+		`CREATE INDEX IF NOT EXISTS idx_notification_outbox_user ON notification_outbox(user_id)`,
+
 		// 消息偏好：控制未来是否生成某类用户消息
 		`CREATE TABLE IF NOT EXISTS notification_preferences (
 			user_id VARCHAR(50) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -560,6 +583,8 @@ func (p *PostgresDB) Migrate(ctx context.Context) error {
 			WHERE recipient_user_id IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_notifications_role_unread
 			ON notifications(recipient_role, read_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_notifications_quota
+			ON notifications(recipient_user_id,created_at DESC) WHERE type='quota'`,
 		`CREATE INDEX IF NOT EXISTS idx_notification_preferences_user
 			ON notification_preferences(user_id)`,
 

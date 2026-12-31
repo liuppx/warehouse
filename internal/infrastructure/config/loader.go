@@ -335,6 +335,9 @@ func validateSharedLoginState(config *Config) error {
 }
 
 func (l *Loader) validateQuota(config *Config) error {
+	if config.Quota.NotificationCheckInterval <= 0 {
+		return errors.New("quota.notification_check_interval must be positive")
+	}
 	if config.Quota.NotificationThresholdPercent <= 0 || config.Quota.NotificationThresholdPercent > 100 {
 		return errors.New("quota.notification_threshold_percent must be greater than 0 and less than or equal to 100")
 	}

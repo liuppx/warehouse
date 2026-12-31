@@ -87,3 +87,20 @@ func New(input CreateInput) *Notification {
 		ExpiresAt:       input.ExpiresAt,
 	}
 }
+
+type EmailEvent struct {
+	EventID       string
+	Type          string
+	Source        string
+	Channels      []string
+	Recipients    []string
+	Title         string
+	Body          string
+	Level         string
+	SubjectType   string
+	SubjectID     string
+	Actor         string
+	Payload       map[string]any
+	Persist       bool
+	EmailRequired bool
+}

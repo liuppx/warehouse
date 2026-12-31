@@ -48,6 +48,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "notifications":
+			if err := runNotificationsCommand(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "Notification operation failed: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "quota":
 			if err := runQuotaCommand(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to run quota command: %v\n", err)
@@ -149,6 +155,10 @@ func runServer(args []string) {
 	}
 	if c.StorageReplica != nil {
 		startBackground(c.StorageReplica.Run)
+	}
+	if c.NotificationWorker != nil {
+		startBackground(c.NotificationWorker.RunChecks)
+		startBackground(c.NotificationWorker.RunDelivery)
 	}
 	if c.QuotaReconciler != nil && c.QuotaReconciler.Enabled() {
 		startBackground(c.QuotaReconciler.Run)
@@ -309,6 +319,7 @@ func printHelp(flags *pflag.FlagSet) {
 	fmt.Println("  warehouse serve [flags]")
 	fmt.Println("  warehouse ha <subcommand> [flags]")
 	fmt.Println("  warehouse quota <subcommand> [flags]")
+	fmt.Println("  warehouse notifications <status|cleanup-shares|retry-failed> -c config.yaml [--apply]")
 	fmt.Println("  warehouse recycle <subcommand> [flags]")
 	fmt.Println()
 	fmt.Println("Flags:")

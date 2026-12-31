@@ -144,7 +144,7 @@ func (r *QuotaReconciler) ReconcileOnce(ctx context.Context) error {
 			repaired++
 		}
 		if r.notificationSvc != nil {
-			if err := r.notificationSvc.EnsureUserQuotaNotification(ctx, u, u.Quota, u.UsedSpace); err != nil && !errors.Is(err, context.Canceled) && r.logger != nil {
+			if err := r.notificationSvc.EnsureUserQuotaNotification(ctx, u.ID); err != nil && !errors.Is(err, context.Canceled) && r.logger != nil {
 				r.logger.Warn("failed to ensure user quota notification",
 					zap.String("username", u.Username),
 					zap.Error(err))
@@ -154,12 +154,6 @@ func (r *QuotaReconciler) ReconcileOnce(ctx context.Context) error {
 			if err := sleepQuotaReconcileBatch(ctx, batchPause); err != nil {
 				return err
 			}
-		}
-	}
-
-	if r.notificationSvc != nil {
-		if err := r.notificationSvc.EnsureAdminQuotaNotifications(ctx); err != nil && !errors.Is(err, context.Canceled) && r.logger != nil {
-			r.logger.Warn("failed to ensure admin quota notifications", zap.Error(err))
 		}
 	}
 

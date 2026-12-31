@@ -8,6 +8,7 @@ import (
 
 	"github.com/yeying-community/warehouse/internal/domain/notification"
 	"github.com/yeying-community/warehouse/internal/domain/user"
+	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 )
 
 func TestNotificationServiceEnsuresPendingGroupInviteForCurrentUser(t *testing.T) {
@@ -118,9 +119,8 @@ func TestNotificationServicePublishesQuotaEmailToNode(t *testing.T) {
 	ctx := context.Background()
 	notificationRepo := newFakeNotificationRepository()
 	userRepo := newTestUserRepo()
-	publisher := &recordingEmailPublisher{}
 	svc := NewNotificationService(notificationRepo, userRepo, nil)
-	svc.SetEmailPublisher(publisher)
+	svc.SetQuotaEmailEnabled(true)
 
 	u := &user.User{
 		ID:            "1001",
@@ -130,13 +130,13 @@ func TestNotificationServicePublishesQuotaEmailToNode(t *testing.T) {
 		Quota:         10 * 1024 * 1024 * 1024,
 		UsedSpace:     11 * 1024 * 1024 * 1024,
 	}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, u.UsedSpace); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, u.UsedSpace); err != nil {
 		t.Fatalf("EnsureUserQuotaNotification() error = %v", err)
 	}
-	if len(publisher.events) != 1 {
-		t.Fatalf("published events = %d, want 1", len(publisher.events))
+	if len(notificationRepo.events) != 1 {
+		t.Fatalf("published events = %d, want 1", len(notificationRepo.events))
 	}
-	event := publisher.events[0]
+	event := notificationRepo.events[0]
 	if event.Type != "warehouse.storage.quota.warning" {
 		t.Fatalf("event type = %q", event.Type)
 	}
@@ -165,13 +165,13 @@ func TestNotificationServiceQuotaThresholdIsConfigurable(t *testing.T) {
 	svc.SetQuotaNotificationThresholdPercent(80)
 
 	u := &user.User{ID: "1002", Username: "kobofare", WalletAddress: "0x2222222222222222222222222222222222222222"}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, 300*1024*1024, 237*1024*1024); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, 300*1024*1024, 237*1024*1024); err != nil {
 		t.Fatalf("EnsureUserQuotaNotification(79%%) error = %v", err)
 	}
 	if len(notificationRepo.items) != 0 {
 		t.Fatalf("79%% usage created %d notifications, want 0", len(notificationRepo.items))
 	}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, 300*1024*1024, 240*1024*1024); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, 300*1024*1024, 240*1024*1024); err != nil {
 		t.Fatalf("EnsureUserQuotaNotification(80%%) error = %v", err)
 	}
 	if len(notificationRepo.items) != 1 {
@@ -183,36 +183,35 @@ func TestNotificationServiceStartsNewQuotaEpisodeAfterUsageRecovers(t *testing.T
 	ctx := context.Background()
 	notificationRepo := newFakeNotificationRepository()
 	userRepo := newTestUserRepo()
-	publisher := &recordingEmailPublisher{}
 	svc := NewNotificationService(notificationRepo, userRepo, nil)
-	svc.SetEmailPublisher(publisher)
+	svc.SetQuotaEmailEnabled(true)
 	svc.SetQuotaNotificationThresholdPercent(80)
 
 	u := &user.User{ID: "1003", Username: "alice", IdentityDID: "did:yeying:wid_1234567890123456789012", Quota: 1000}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, 850); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, 850); err != nil {
 		t.Fatalf("first warning error = %v", err)
 	}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, 900); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, 900); err != nil {
 		t.Fatalf("sustained warning error = %v", err)
 	}
-	if len(publisher.events) != 1 {
-		t.Fatalf("sustained warning published %d events, want 1", len(publisher.events))
+	if len(notificationRepo.events) != 1 {
+		t.Fatalf("sustained warning published %d events, want 1", len(notificationRepo.events))
 	}
-	firstEventID := publisher.events[0].EventID
+	firstEventID := notificationRepo.events[0].EventID
 
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, 790); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, 790); err != nil {
 		t.Fatalf("recovered usage error = %v", err)
 	}
 	if count, err := svc.UnreadCountForUser(ctx, u); err != nil || count != 0 {
 		t.Fatalf("recovered active unread = %d, err = %v; want 0", count, err)
 	}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, 810); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, 810); err != nil {
 		t.Fatalf("second warning error = %v", err)
 	}
-	if len(publisher.events) != 2 {
-		t.Fatalf("second warning published %d events, want 2", len(publisher.events))
+	if len(notificationRepo.events) != 2 {
+		t.Fatalf("second warning published %d events, want 2", len(notificationRepo.events))
 	}
-	if publisher.events[1].EventID == firstEventID {
+	if notificationRepo.events[1].EventID == firstEventID {
 		t.Fatalf("second warning reused event id %q", firstEventID)
 	}
 }
@@ -221,9 +220,8 @@ func TestNotificationServicePublishesSmallQuotaEmailInMiB(t *testing.T) {
 	ctx := context.Background()
 	notificationRepo := newFakeNotificationRepository()
 	userRepo := newTestUserRepo()
-	publisher := &recordingEmailPublisher{}
 	svc := NewNotificationService(notificationRepo, userRepo, nil)
-	svc.SetEmailPublisher(publisher)
+	svc.SetQuotaEmailEnabled(true)
 
 	u := &user.User{
 		ID:            "1002",
@@ -233,35 +231,46 @@ func TestNotificationServicePublishesSmallQuotaEmailInMiB(t *testing.T) {
 		Quota:         314572800,
 		UsedSpace:     287961639,
 	}
-	if err := svc.EnsureUserQuotaNotification(ctx, u, u.Quota, u.UsedSpace); err != nil {
+	if err := notificationRepo.check(ctx, svc, u, u.Quota, u.UsedSpace); err != nil {
 		t.Fatalf("EnsureUserQuotaNotification() error = %v", err)
 	}
-	if len(publisher.events) != 1 {
-		t.Fatalf("published events = %d, want 1", len(publisher.events))
+	if len(notificationRepo.events) != 1 {
+		t.Fatalf("published events = %d, want 1", len(notificationRepo.events))
 	}
-	payload := publisher.events[0].Payload
+	payload := notificationRepo.events[0].Payload
 	if payload["unit"] != "MiB" || payload["usedStorage"] != "274.62" || payload["storageQuota"] != "300.00" || payload["remainingStorage"] != "25.38" || payload["overageStorage"] != "0.00" || payload["usagePercent"] != "91.54" {
 		t.Fatalf("unexpected quota payload: %#v", payload)
 	}
 }
 
-type recordingEmailPublisher struct {
-	events []NotificationEmailEvent
-}
-
-func (p *recordingEmailPublisher) PublishNotification(_ context.Context, event NotificationEmailEvent) error {
-	copyEvent := event
-	copyEvent.Recipients = append([]string(nil), event.Recipients...)
-	copyEvent.Payload = map[string]any{}
-	for key, value := range event.Payload {
-		copyEvent.Payload[key] = value
-	}
-	p.events = append(p.events, copyEvent)
-	return nil
-}
-
 type fakeNotificationRepository struct {
-	items []*notification.Notification
+	items  []*notification.Notification
+	events []NotificationEmailEvent
+	state  repository.QuotaState
+}
+
+func (r *fakeNotificationRepository) check(ctx context.Context, svc *NotificationService, u *user.User, limit, used int64) error {
+	snapshot := *u
+	snapshot.Quota = limit
+	snapshot.UsedSpace = used
+	r.state.User = &snapshot
+	r.state.InboxEnabled = true
+	return svc.EnsureUserQuotaNotification(ctx, u.ID)
+}
+
+func (r *fakeNotificationRepository) SyncQuota(ctx context.Context, id string, build func(repository.QuotaState) repository.QuotaPlan) error {
+	plan := build(r.state)
+	if plan.Key != r.state.Key {
+		r.DismissByActionURLForUser(ctx, id, "#quota")
+		r.state.Key = plan.Key
+	}
+	if plan.Email != nil {
+		r.events = append(r.events, *plan.Email)
+	}
+	if plan.Admin != nil {
+		r.state.Severity = plan.Admin.Severity
+	}
+	return r.UpsertByDedupeKey(ctx, plan.Inbox)
 }
 
 func newFakeNotificationRepository() *fakeNotificationRepository {
@@ -289,19 +298,6 @@ func (r *fakeNotificationRepository) UpsertByDedupeKey(_ context.Context, item *
 		}
 	}
 	return r.Create(context.Background(), item)
-}
-
-func (r *fakeNotificationRepository) FindActiveForUserByTypeSeverityAction(_ context.Context, userID, notificationType, severity, actionURL string) (*notification.Notification, error) {
-	for i := len(r.items) - 1; i >= 0; i-- {
-		item := r.items[i]
-		if item == nil || item.ExpiresAt != nil {
-			continue
-		}
-		if item.RecipientUserID == userID && item.Type == notificationType && item.Severity == severity && item.ActionURL == actionURL {
-			return cloneNotification(item), nil
-		}
-	}
-	return nil, nil
 }
 
 func (r *fakeNotificationRepository) ListForUser(_ context.Context, userID string, limit int) ([]*notification.Notification, error) {
@@ -432,4 +428,35 @@ func notificationIDSet(ids []string) map[string]bool {
 		set[id] = true
 	}
 	return set
+}
+
+func TestQuotaPlanSeparatesInboxAndEmail(t *testing.T) {
+	svc := NewNotificationService(newFakeNotificationRepository(), nil, nil)
+	svc.SetQuotaEmailEnabled(true)
+	state := repository.QuotaState{User: &user.User{ID: "u", WalletAddress: "wallet", Quota: 100, UsedSpace: 80}}
+	first := svc.planQuota(state)
+	if first.Inbox != nil || first.Email == nil || first.Admin == nil || first.Key == "" {
+		t.Fatal("inbox preference affected independent email or admin alert")
+	}
+	state.Key, state.Severity = first.Key, first.Admin.Severity
+	for _, enabled := range []bool{false, true, false} {
+		state.InboxEnabled = enabled
+		next := svc.planQuota(state)
+		if (next.Inbox != nil) != enabled || next.Email != nil || next.Key != first.Key {
+			t.Fatal("inbox preference change restarted an existing episode")
+		}
+	}
+	state.User.UsedSpace = 100
+	over := svc.planQuota(state)
+	if over.Key == first.Key || over.Email == nil || over.Admin.Severity != "error" {
+		t.Fatal("missing escalation")
+	}
+	svc.SetQuotaEmailEnabled(false)
+	if svc.planQuota(state).Email != nil {
+		t.Fatal("queued event despite disabled Node delivery")
+	}
+	state.User.Quota = 0
+	if p := svc.planQuota(state); p.Key != "" || p.Admin != nil || p.Email != nil {
+		t.Fatal("unlimited quota kept an alert")
+	}
 }

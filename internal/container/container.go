@@ -52,7 +52,7 @@ type Container struct {
 	ToolCredentialRepo            repository.ToolCredentialRepository
 	S3MultipartRepo               repository.S3MultipartRepository
 	S3ObjectMetadataRepo          repository.S3ObjectMetadataRepository
-	NotificationRepo              repository.NotificationRepository
+	NotificationRepo              *repository.PostgresNotificationRepository
 	ClusterNodeRepo               repository.ClusterNodeRepository
 
 	// Services
@@ -69,6 +69,7 @@ type Container struct {
 	GroupService                *service.GroupService
 	WebDAVAccessKeyService      *service.WebDAVAccessKeyService
 	NotificationService         *service.NotificationService
+	NotificationWorker          *service.NotificationWorker
 	UploadSessionService        *service.UploadSessionService
 
 	// Authenticators
@@ -392,7 +393,14 @@ func (c *Container) initServices() error {
 	c.NotificationService.SetGroupRepository(c.GroupRepository)
 	c.NotificationService.SetQuotaNotificationThresholdPercent(c.Config.Quota.NotificationThresholdPercent)
 	c.NotificationService.SetQuotaEmailTemplateID(c.Config.Email.QuotaWarningTemplateID)
-	c.NotificationService.SetEmailPublisher(infraEmail.NewSender(c.Config.Email, c.Logger))
+	c.NotificationService.SetQuotaEmailEnabled(c.Config.Email.NodeEmailEnabled)
+	c.NotificationWorker = service.NewNotificationWorker(
+		c.NotificationRepo, c.NotificationService, infraEmail.NewSender(c.Config.Email, c.Logger),
+		c.Config.Quota.NotificationCheckInterval, c.Config.Email.RequestTimeout, c.Logger,
+	)
+	if users, ok := c.UserRepository.(*repository.PostgresUserRepository); ok {
+		users.SetQuotaChanged(c.NotificationWorker.QuotaChanged)
+	}
 	c.GroupService.SetNotificationService(c.NotificationService)
 	if c.QuotaReconciler != nil {
 		c.QuotaReconciler.SetNotificationService(c.NotificationService)

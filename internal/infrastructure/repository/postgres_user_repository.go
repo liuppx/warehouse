@@ -13,8 +13,9 @@ import (
 
 // PostgresUserRepository PostgreSQL 用户仓储
 type PostgresUserRepository struct {
-	db          *database.PostgresDB
-	newUserNode string
+	db           *database.PostgresDB
+	newUserNode  string
+	quotaChanged func(string)
 }
 
 // NewPostgresUserRepository 创建 PostgreSQL 用户仓储
@@ -361,6 +362,7 @@ func (r *PostgresUserRepository) Save(ctx context.Context, u *user.User) error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
+	r.NotifyQuotaChanged(u.Username)
 	return nil
 }
 
@@ -479,6 +481,14 @@ func (r *PostgresUserRepository) List(ctx context.Context) ([]*user.User, error)
 	return users, nil
 }
 
+func (r *PostgresUserRepository) SetQuotaChanged(fn func(string)) { r.quotaChanged = fn }
+
+func (r *PostgresUserRepository) NotifyQuotaChanged(username string) {
+	if r.quotaChanged != nil {
+		r.quotaChanged(username)
+	}
+}
+
 // UpdateUsedSpace 更新用户已使用空间
 func (r *PostgresUserRepository) UpdateUsedSpace(ctx context.Context, username string, usedSpace int64) error {
 	query := "UPDATE users SET used_space = $1 WHERE username = $2"
@@ -496,6 +506,7 @@ func (r *PostgresUserRepository) UpdateUsedSpace(ctx context.Context, username s
 		return user.ErrUserNotFound
 	}
 
+	r.NotifyQuotaChanged(username)
 	return nil
 }
 
@@ -516,6 +527,7 @@ func (r *PostgresUserRepository) UpdateUsedSpaceDelta(ctx context.Context, usern
 		return 0, fmt.Errorf("failed to update used space delta: %w", err)
 	}
 
+	r.NotifyQuotaChanged(username)
 	return usedSpace, nil
 }
 
@@ -560,6 +572,7 @@ func (r *PostgresUserRepository) UpdateQuota(ctx context.Context, username strin
 		return user.ErrUserNotFound
 	}
 
+	r.NotifyQuotaChanged(username)
 	return nil
 }
 
