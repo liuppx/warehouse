@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
-	
+
 	"go.uber.org/zap"
 )
 
@@ -29,13 +29,17 @@ func (m *RecoveryMiddleware) Handle(next http.Handler) http.Handler {
 				m.logger.Error("panic recovered",
 					zap.Any("error", err),
 					zap.String("stack", string(debug.Stack())))
-				
+
+				if r.URL.Path == PublicShareFromResourcePath {
+					WriteAPIError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
+					return
+				}
+
 				// 返回 500 错误
 				http.Error(w, fmt.Sprintf("Internal Server Error: %v", err), http.StatusInternalServerError)
 			}
 		}()
-		
+
 		next.ServeHTTP(w, r)
 	})
 }
-

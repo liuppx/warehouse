@@ -2,13 +2,16 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/user"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type activitySpy struct {
@@ -74,5 +77,47 @@ func TestDisableRejectsExistingAuthorization(t *testing.T) {
 		if w.Code != 403 || len(spy.events) != 0 {
 			t.Fatalf("got %d events %v", w.Code, spy.events)
 		}
+	}
+}
+
+func TestShareDeriveAuthenticationFailureIsAudited(t *testing.T) {
+	core, observed := observer.New(zap.InfoLevel)
+	m := NewAuthMiddleware(nil, true, "/dav", zap.New(core))
+	m.APIErrorResponses = true
+	request := httptest.NewRequest(http.MethodPost, PublicShareFromResourcePath, nil)
+	request.Header.Set("X-Request-ID", "public-share-auth-audit")
+	response := httptest.NewRecorder()
+	RequestIDMiddleware(m.Handle(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unauthenticated request reached handler") }))).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"code":"UNAUTHORIZED"`) {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, entry := range observed.All() {
+		fields := entry.ContextMap()
+		if fields["event"] == "public_share.links.derive" && fields["outcome"] == "unauthorized" && fields["status"] == int64(http.StatusUnauthorized) && fields["request_id"] == "public-share-auth-audit" {
+			return
+		}
+	}
+	t.Fatal("unauthenticated link derivation attempt was not audited")
+}
+
+func TestRecoveryUsesCommunityAPIErrorContractForShareDerive(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, PublicShareFromResourcePath, nil)
+	request.Header.Set("X-Request-ID", "public-share-panic")
+	response := httptest.NewRecorder()
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("sensitive internal detail") })
+	RequestIDMiddleware(NewRecoveryMiddleware(zap.NewNop()).Handle(next)).ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("error response is not JSON: %v", err)
+	}
+	if body.Code != "INTERNAL_ERROR" || body.Message != "internal server error" || body.RequestID != "public-share-panic" || strings.Contains(response.Body.String(), "sensitive internal detail") {
+		t.Fatalf("unexpected recovery response: %+v body=%s", body, response.Body.String())
 	}
 }

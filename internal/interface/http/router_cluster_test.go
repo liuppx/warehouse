@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -95,7 +96,7 @@ func TestClusterAdminUserRoutesAreRegisteredAndRequireAuthentication(t *testing.
 	}
 }
 
-func TestClusterShareRevokeRouteIsRegisteredOnceAndRequiresAuthentication(t *testing.T) {
+func TestClusterShareFromResourceV2RouteIsRegisteredAndUsesCommunityAPIErrors(t *testing.T) {
 	logger := zap.NewNop()
 	router := &Router{
 		config: &config.Config{
@@ -111,9 +112,56 @@ func TestClusterShareRevokeRouteIsRegisteredOnceAndRequiresAuthentication(t *tes
 	router.setupClusterStorage(mux)
 
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/public/share/revoke", nil))
+	request := httptest.NewRequest(http.MethodPost, handler.PublicShareFromResourcePath, nil)
+	request.Header.Set("X-Request-ID", "share-route-test")
+	middleware.RequestIDMiddleware(mux).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized response for unauthenticated request, got %d", recorder.Code)
+		t.Fatalf("expected registered route to require authentication, got %d", recorder.Code)
+	}
+	var body struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("canonical API error is not JSON: %v", err)
+	}
+	if body.Code != "UNAUTHORIZED" || body.RequestID != "share-route-test" || body.Message == "" {
+		t.Fatalf("unexpected canonical API error: %+v", body)
+	}
+
+	removed := httptest.NewRecorder()
+	mux.ServeHTTP(removed, httptest.NewRequest(http.MethodPost, "/api/v1/public/share/create-from-resource", nil))
+	if removed.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("removed v1 API route fallback status = %d, want 405", removed.Code)
+	}
+}
+
+func TestSingleNodeShareFromResourceV2RouteIsRegisteredAndRequiresAuthentication(t *testing.T) {
+	logger := zap.NewNop()
+	router := &Router{
+		config:       config.DefaultConfig(),
+		logger:       logger,
+		shareHandler: handler.NewShareHandler(nil, logger),
+	}
+	mux := http.NewServeMux()
+	router.setupReceivedShareLinkRoute(mux)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, handler.PublicShareFromResourcePath, nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("single-node v2 route status = %d, want 401", response.Code)
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Code != "UNAUTHORIZED" {
+		t.Fatalf("single-node route error=%q decoded=%+v err=%v", response.Body.String(), body, err)
+	}
+
+	removed := httptest.NewRecorder()
+	mux.ServeHTTP(removed, httptest.NewRequest(http.MethodPost, "/api/v1/public/share/create-from-resource", nil))
+	if removed.Code != http.StatusNotFound {
+		t.Fatalf("removed single-node v1 API route fallback status = %d, want 404", removed.Code)
 	}
 }
 

@@ -116,7 +116,7 @@ func (o *StorageOwnerRouter) handle(next, forwardedS3 http.Handler, s3Ingress bo
 			}
 			source, err := o.nodes.Get(r.Context(), hop.Source)
 			if err != nil && !errors.Is(err, cluster.ErrNodeNotFound) {
-				o.unavailable(w, err)
+				o.unavailable(w, r, err)
 				return
 			}
 			if source == nil || source.Role != "cluster" {
@@ -140,6 +140,14 @@ func (o *StorageOwnerRouter) handle(next, forwardedS3 http.Handler, s3Ingress bo
 func HasStorageOwnerRouting(ctx context.Context) bool {
 	_, enabled := ctx.Value(storageOwnerContextKey{}).(storageOwnerContext)
 	return enabled
+}
+
+// IsStorageOwnerForwarded reports whether a verified one-hop owner forwarding
+// request is being handled. Public endpoint limits are consumed at ingress so
+// an owner-node hop does not count the same user action a second time.
+func IsStorageOwnerForwarded(ctx context.Context) bool {
+	state, enabled := ctx.Value(storageOwnerContextKey{}).(storageOwnerContext)
+	return enabled && state.hop != nil
 }
 
 // ServeStorageOwner returns a release function only when this request can execute locally.
@@ -204,11 +212,11 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 	defer cancel()
 	assignment, err := o.owners.Find(ctx, ownerID)
 	if err != nil {
-		o.unavailable(w, err)
+		o.unavailable(w, r, err)
 		return repository.StorageOwnerAssignment{}, false
 	}
 	if hop != nil && (hop.Owner != ownerID || hop.Epoch != assignment.Epoch || assignment.NodeID != o.cfg.ID) {
-		o.unavailable(w, repository.ErrStorageOwnerUnavailable)
+		o.unavailable(w, r, repository.ErrStorageOwnerUnavailable)
 		return repository.StorageOwnerAssignment{}, false
 	}
 	if assignment.NodeID == o.cfg.ID {
@@ -219,11 +227,11 @@ func (o *StorageOwnerRouter) route(w http.ResponseWriter, r *http.Request, owner
 		err = repository.ErrStorageOwnerUnavailable
 	}
 	if err != nil {
-		o.unavailable(w, err)
+		o.unavailable(w, r, err)
 		return repository.StorageOwnerAssignment{}, false
 	}
 	if err := config.ValidateClusterNodeURL(node.AdvertiseURL); err != nil {
-		o.unavailable(w, err)
+		o.unavailable(w, r, err)
 		return repository.StorageOwnerAssignment{}, false
 	}
 	target, _ := url.Parse(node.AdvertiseURL)
@@ -252,7 +260,7 @@ func (o *StorageOwnerRouter) pin(w http.ResponseWriter, r *http.Request, ownerID
 			zap.Bool("write", write),
 			zap.Duration("lock_wait", lockWait),
 			zap.Error(err))
-		o.unavailable(w, err)
+		o.unavailable(w, r, err)
 		return nil, false
 	}
 	if lockWait >= storageOwnerLockLogThreshold {
@@ -390,7 +398,7 @@ func (o *StorageOwnerRouter) forward(w http.ResponseWriter, r *http.Request, tar
 				zap.String("method", r.Method),
 				zap.Duration("forward_duration", time.Since(forwardStarted)),
 				zap.Error(err))
-			o.unavailable(w, err)
+			o.unavailable(w, r, err)
 		},
 	}
 	proxy.ServeHTTP(w, r)
@@ -411,10 +419,14 @@ func (o *StorageOwnerRouter) sign(r *http.Request, wire string) []byte {
 	return mac.Sum(nil)
 }
 
-func (o *StorageOwnerRouter) unavailable(w http.ResponseWriter, err error) {
+func (o *StorageOwnerRouter) unavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if !errors.Is(err, repository.ErrStorageOwnerUnavailable) {
 		o.logger.Warn("storage owner unavailable", zap.Error(err))
 	}
 	w.Header().Set("Retry-After", "1")
+	if HasAPIErrorResponses(r) {
+		WriteAPIError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "storage owner is unavailable")
+		return
+	}
 	http.Error(w, "Storage owner unavailable", http.StatusServiceUnavailable)
 }

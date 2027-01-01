@@ -1318,7 +1318,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/share/create-from-resource": {
+    "/api/v2/public/share/links:derive": {
         parameters: {
             query?: never;
             header?: never;
@@ -1328,10 +1328,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 为收到的 V3 共享资源文件创建公开链接
-         * @description 创建和每次访问均重新校验创建者对 resourceId 的有效 read grant；授权撤销、过期或动态分组资格失效后，链接立即失效。
+         * 基于收到的共享资源创建公开分享链接
+         * @description 面向已认证用户的 public API。该 v2 路径按社区 API 规范使用资源路径和冒号动作，取代已移除的 v1 create-from-resource 路径。根据共享资源 owner 的存储归属访问文件，并在创建时和每次公开访问时校验请求者的有效 read grant。撤销或过期后链接立即失效。
          */
-        post: operations["createPublicShareFromReceivedResource"];
+        post: operations["derivePublicShareFromReceivedResource"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1793,6 +1793,27 @@ export interface components {
             code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "GONE" | "TOO_MANY_REQUESTS" | "INTERNAL_ERROR" | "SERVICE_UNAVAILABLE";
             message: string;
             request_id: string;
+        };
+        APIError: {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "TOO_MANY_REQUESTS" | "INTERNAL_ERROR" | "SERVICE_UNAVAILABLE";
+            message: string;
+            request_id: string;
+        };
+        CreatePublicShareFromResourceRequest: {
+            /** @description 收到的 V3 共享资源标识 */
+            resourceId: string;
+            /** @description 相对于共享资源根目录的文件路径；资源本身为文件时可为空 */
+            relativePath?: string;
+            /**
+             * @description 省略时按 download 处理
+             * @enum {string}
+             */
+            mode?: "download" | "preview";
+            /** Format: int64 */
+            expiresValue?: number;
+            /** @enum {string} */
+            expiresUnit?: "minute" | "hour" | "day" | "week" | "month" | "year" | "never";
         };
         IntegrationAuthorizationCreateRequest: {
             /** @description Node 应用中心的 applications.uid */
@@ -2619,6 +2640,15 @@ export interface components {
             };
             content: {
                 "text/plain": string;
+            };
+        };
+        /** @description 按夜莺社区 API 规范返回的稳定错误码与请求 ID */
+        APIError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["APIError"];
             };
         };
         /** @description 统一 JSON 错误响应 */
@@ -4715,7 +4745,7 @@ export interface operations {
             403: components["responses"]["PlainTextError"];
         };
     };
-    createPublicShareFromReceivedResource: {
+    derivePublicShareFromReceivedResource: {
         parameters: {
             query?: never;
             header?: never;
@@ -4724,25 +4754,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    resourceId: string;
-                    /** @description 相对于共享资源根目录的文件路径；资源本身为文件时可为空 */
-                    relativePath?: string;
-                    /**
-                     * @default download
-                     * @enum {string}
-                     */
-                    mode?: "download" | "preview";
-                    /** Format: int64 */
-                    expiresValue?: number;
-                    /** @enum {string} */
-                    expiresUnit?: "minute" | "hour" | "day" | "week" | "month" | "year" | "never";
-                };
+                "application/json": components["schemas"]["CreatePublicShareFromResourceRequest"];
             };
         };
         responses: {
-            /** @description 分享创建成功 */
-            200: {
+            /** @description 公开分享链接已创建 */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4750,9 +4767,24 @@ export interface operations {
                     "application/json": components["schemas"]["PublicShare"];
                 };
             };
-            400: components["responses"]["PlainTextError"];
-            401: components["responses"]["PlainTextError"];
-            403: components["responses"]["PlainTextError"];
+            400: components["responses"]["APIError"];
+            401: components["responses"]["APIError"];
+            403: components["responses"]["APIError"];
+            404: components["responses"]["APIError"];
+            405: components["responses"]["APIError"];
+            /** @description 用户已达到公开链接创建频率上限 */
+            429: {
+                headers: {
+                    /** @description 距离该固定窗口结束的秒数 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            500: components["responses"]["APIError"];
+            503: components["responses"]["APIError"];
         };
     };
     listPublicShares: {

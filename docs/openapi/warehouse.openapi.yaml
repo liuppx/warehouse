@@ -1626,30 +1626,42 @@ paths:
               schema: {$ref: "#/components/schemas/PublicShare"}
         "400": {$ref: "#/components/responses/PlainTextError"}
         "403": {$ref: "#/components/responses/PlainTextError"}
-  /api/v1/public/share/create-from-resource:
+  "/api/v2/public/share/links:derive":
     post:
       tags: [Public shares]
-      operationId: createPublicShareFromReceivedResource
-      summary: 为收到的 V3 共享资源文件创建公开链接
-      description: 创建和每次访问均重新校验创建者对 resourceId 的有效 read grant；授权撤销、过期或动态分组资格失效后，链接立即失效。
+      operationId: derivePublicShareFromReceivedResource
+      summary: 基于收到的共享资源创建公开分享链接
+      description: 面向已认证用户的 public API。该 v2 路径按社区 API 规范使用资源路径和冒号动作，取代已移除的 v1 create-from-resource 路径。根据共享资源 owner 的存储归属访问文件，并在创建时和每次公开访问时校验请求者的有效 read grant。撤销或过期后链接立即失效。
+      security:
+        - bearerAuth: []
+        - authTokenCookie: []
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [resourceId]
-              properties:
-                resourceId: {type: string, minLength: 1}
-                relativePath: {type: string, description: 相对于共享资源根目录的文件路径；资源本身为文件时可为空}
-                mode: {type: string, enum: [download, preview], default: download}
-                expiresValue: {type: integer, format: int64, minimum: 0}
-                expiresUnit: {type: string, enum: [minute, hour, day, week, month, year, never]}
+            schema: {$ref: "#/components/schemas/CreatePublicShareFromResourceRequest"}
       responses:
-        "200": {description: 分享创建成功, content: {application/json: {schema: {$ref: "#/components/schemas/PublicShare"}}}}
-        "400": {$ref: "#/components/responses/PlainTextError"}
-        "401": {$ref: "#/components/responses/PlainTextError"}
-        "403": {$ref: "#/components/responses/PlainTextError"}
+        "201":
+          description: 公开分享链接已创建
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PublicShare"}
+        "400": {$ref: "#/components/responses/APIError"}
+        "401": {$ref: "#/components/responses/APIError"}
+        "403": {$ref: "#/components/responses/APIError"}
+        "404": {$ref: "#/components/responses/APIError"}
+        "405": {$ref: "#/components/responses/APIError"}
+        "429":
+          description: 用户已达到公开链接创建频率上限
+          headers:
+            Retry-After:
+              description: 距离该固定窗口结束的秒数
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/APIError"}
+        "500": {$ref: "#/components/responses/APIError"}
+        "503": {$ref: "#/components/responses/APIError"}
   /api/v1/public/share/list:
     get:
       tags: [Public shares]
@@ -2154,6 +2166,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT or UCAN
+    authTokenCookie:
+      type: apiKey
+      in: cookie
+      name: authToken
+      description: Warehouse 登录会话 Cookie
     refreshCookie:
       type: apiKey
       in: cookie
@@ -2237,6 +2254,11 @@ components:
       content:
         text/plain:
           schema: {type: string}
+    APIError:
+      description: 按夜莺社区 API 规范返回的稳定错误码与请求 ID
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/APIError"}
     UnifiedError:
       description: 统一 JSON 错误响应
       content:
@@ -2269,6 +2291,22 @@ components:
         code: {type: string, enum: [INVALID_ARGUMENT, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, GONE, TOO_MANY_REQUESTS, INTERNAL_ERROR, SERVICE_UNAVAILABLE]}
         message: {type: string}
         request_id: {type: string}
+    APIError:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code: {type: string, enum: [INVALID_ARGUMENT, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, TOO_MANY_REQUESTS, INTERNAL_ERROR, SERVICE_UNAVAILABLE]}
+        message: {type: string}
+        request_id: {type: string}
+    CreatePublicShareFromResourceRequest:
+      type: object
+      required: [resourceId]
+      properties:
+        resourceId: {type: string, minLength: 1, description: 收到的 V3 共享资源标识}
+        relativePath: {type: string, description: 相对于共享资源根目录的文件路径；资源本身为文件时可为空}
+        mode: {type: string, enum: [download, preview], description: 省略时按 download 处理}
+        expiresValue: {type: integer, format: int64, minimum: 0}
+        expiresUnit: {type: string, enum: [minute, hour, day, week, month, year, never]}
     IntegrationAuthorizationCreateRequest:
       type: object
       required: [appId, redirectUri, state, codeChallenge, codeChallengeMethod, scopes]

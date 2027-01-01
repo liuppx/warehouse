@@ -11,7 +11,7 @@
 | 路径 | `/api/v2/public/share/links:derive` |
 | 鉴权 | Warehouse 用户 Bearer Token 或登录会话。必须是已启用用户。 |
 | 成功状态 | `201 Created` |
-| 限流 | 每个认证用户每分钟最多 30 次，在集群所有节点间共享计数。 |
+| 限流 | 每个认证用户每分钟最多 30 次，在集群所有节点间共享计数。此接口需要可用的 Redis 限流存储，单机未配置 Redis 或 Redis 不可用时返回 `503`。 |
 | 审计 | 记录创建尝试、结果、操作者、资源标识和 request ID。 |
 
 请求体使用 `application/json`。
@@ -22,7 +22,7 @@
 | `relativePath` | string | 否 | 资源根目录下的文件路径。共享资源本身为文件时可省略。 |
 | `mode` | string | 否 | `download` 或 `preview`，省略时使用 `download`。 |
 | `expiresValue` | integer | 否 | 到期数值，`0` 表示不设置自定义期限。 |
-| `expiresUnit` | string | 否 | `minute`、`hour`、`day`、`week`、`month`、`year` 或 `never`。 |
+| `expiresUnit` | string | 否 | `minute`、`hour`、`day`、`week`、`month`、`year` 或 `never`。使用 `never` 时应将 `expiresValue` 设为 `0`。 |
 
 成功响应返回 `PublicShare` JSON。创建动作使用 HTTP `201`。
 
@@ -39,7 +39,7 @@
 | `405` | `METHOD_NOT_ALLOWED` | 请求方法不支持。 |
 | `429` | `TOO_MANY_REQUESTS` | 该用户已达到创建频率上限，响应带 `Retry-After`。 |
 | `500` | `INTERNAL_ERROR` | 创建过程发生内部错误。 |
-| `503` | `SERVICE_UNAVAILABLE` | Redis 限流不可用，系统拒绝跳过限流继续创建。 |
+| `503` | `SERVICE_UNAVAILABLE` | Redis 未配置或限流存储不可用，系统拒绝跳过限流继续创建；owner 节点不可用时也返回该状态。 |
 
 ## 权限与集群路由
 
@@ -57,6 +57,6 @@ Warehouse 为链接派生请求写结构化操作审计日志。审计字段包�
 
 ## 路径迁移与发布
 
-`POST /api/v1/public/share/create-from-resource` 已退役，不保留兼容路由。访问该路径由 HTTP 路由返回 `404`。前端和后端必须作为一个协调发布升级，不提供旧前端调用新后端的兼容窗口。
+`POST /api/v1/public/share/create-from-resource` 已退役，不保留兼容路由，也没有专门的 tombstone handler。该路径按部署路由结构自然落入未匹配路由或公开分享访问路径的 method fallback，单机返回 `404`，集群返回 `405 METHOD_NOT_ALLOWED`，两者都不会再触发创建操作。前端和后端必须作为一个协调发布升级，不提供旧前端调用新后端的兼容窗口。
 
-生产发布时先升级所有 Warehouse 后端节点并确认健康检查通过，再发布调用 v2 路径的前端静态资源。旧页面或浏览器缓存的旧脚本需要刷新后才会调用新路径。回滚必须将前端和全部后端恢复为同一旧版本组合。
+生产发布使用维护窗口或等效的流量闸门，期间暂停相关用户操作。先升级所有 Warehouse 后端节点并确认健康检查通过，再发布调用 v2 路径的前端静态资源，最后恢复用户流量。这样旧页面不会在后端已移除旧路径时继续调用，也不会让新前端请求尚未升级的后端。浏览器缓存中的旧脚本需要刷新后才会调用新路径。回滚必须将前端和全部后端恢复为同一旧版本组合。

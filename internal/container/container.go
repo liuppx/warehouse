@@ -588,6 +588,7 @@ func (c *Container) initHandlers() error {
 		c.ShareService,
 		c.Logger,
 	)
+	c.ShareHandler.SetPublicShareRateLimiter(c.sharedLoginState)
 	// 定向分享处理器
 	c.ShareUserHandler = handler.NewShareUserHandler(
 		c.ShareUserService,

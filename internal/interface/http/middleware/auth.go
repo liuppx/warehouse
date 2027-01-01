@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yeying-community/warehouse/internal/domain/auth"
 	"github.com/yeying-community/warehouse/internal/domain/user"
@@ -21,6 +22,7 @@ const (
 // AuthMiddleware 认证中间件
 type AuthMiddleware struct {
 	ActivityRepository user.Repository
+	APIErrorResponses  bool
 	authenticators     []auth.Authenticator
 	required           bool
 	webdavPrefix       string
@@ -40,6 +42,9 @@ func NewAuthMiddleware(authenticators []auth.Authenticator, required bool, webda
 // Handle 处理认证
 func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.APIErrorResponses {
+			r = WithAPIErrorResponses(r)
+		}
 		ctx := r.Context()
 
 		// OPTIONS 请求不需要认证
@@ -70,7 +75,8 @@ func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 		}
 
 		if !u.Enabled() {
-			http.Error(w, "Account disabled", http.StatusForbidden)
+			m.recordPublicShareAuthAudit(r, "account_disabled", http.StatusForbidden, u.ID)
+			m.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Account disabled")
 			return
 		}
 
@@ -80,7 +86,8 @@ func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 		if _, ok := GetToolCredentialContext(ctx); ok {
 			allowedToolPath := r.URL.Path == "/api/v1/public/tools/warehouse" || r.URL.Path == "/api/v1/public/tools/warehouse/call"
 			if !allowedToolPath {
-				http.Error(w, "Tool credential is only allowed for asset Tool paths", http.StatusForbidden)
+				m.recordPublicShareAuthAudit(r, "credential_not_allowed", http.StatusForbidden, u.ID)
+				m.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Tool credential is only allowed for asset Tool paths")
 				return
 			}
 		}
@@ -92,7 +99,8 @@ func (m *AuthMiddleware) Handle(next http.Handler) http.Handler {
 		// access key 仅允许用于 WebDAV 路径，避免扩大 API 暴露面
 		if _, isAccessKey := GetAccessKeyContext(ctx); isAccessKey {
 			if !isAccessKeyRequestAllowed(r, m.webdavPrefix) {
-				http.Error(w, "Access key is only allowed for WebDAV path", http.StatusForbidden)
+				m.recordPublicShareAuthAudit(r, "credential_not_allowed", http.StatusForbidden, u.ID)
+				m.writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Access key is only allowed for WebDAV path")
 				return
 			}
 		}
@@ -166,7 +174,32 @@ func (m *AuthMiddleware) sendUnauthorized(w http.ResponseWriter, r *http.Request
 		w.Header().Set("WWW-Authenticate", `Basic realm="WebDAV"`)
 	}
 	// 默认不设置 WWW-Authenticate，避免浏览器弹出 Basic Auth 对话框
-	http.Error(w, message, http.StatusUnauthorized)
+	m.recordPublicShareAuthAudit(r, "unauthorized", http.StatusUnauthorized, "")
+	m.writeError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", message)
+}
+
+func (m *AuthMiddleware) recordPublicShareAuthAudit(r *http.Request, outcome string, status int, actorID string) {
+	if !m.APIErrorResponses || r.URL.Path != PublicShareFromResourcePath || m.logger == nil {
+		return
+	}
+	m.logger.Info("public share link derivation audit",
+		zap.String("event", "public_share.links.derive"),
+		zap.String("action", "derive"),
+		zap.String("outcome", outcome),
+		zap.Int("status", status),
+		zap.String("request_id", RequestID(r.Context())),
+		zap.String("actor_user_id", actorID),
+		zap.String("resource_id", ""),
+		zap.Time("occurred_at", time.Now().UTC()),
+	)
+}
+
+func (m *AuthMiddleware) writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	if m.APIErrorResponses {
+		WriteAPIError(w, r, status, code, message)
+		return
+	}
+	http.Error(w, message, status)
 }
 
 func isWebDAVRequest(r *http.Request) bool {

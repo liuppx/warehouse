@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -15,6 +16,13 @@ import (
 	"github.com/yeying-community/warehouse/internal/infrastructure/config"
 	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 	"go.uber.org/zap"
+)
+
+var (
+	ErrReceivedResourceForbidden   = errors.New("received resource is not readable")
+	ErrReceivedResourceFileMissing = errors.New("received resource file not found")
+	ErrInvalidReceivedShareRequest = errors.New("invalid received resource share request")
+	ErrReceivedResourceUnavailable = errors.New("received resource service unavailable")
 )
 
 // ShareService 文件分享服务
@@ -33,6 +41,31 @@ func (s *ShareService) SetShareUserService(service *ShareUserService) {
 
 func (s *ShareService) SetSharedResourceAccess(access *SharedResourceAccessService) {
 	s.sharedResourceAccess = access
+}
+
+// ReceivedResourceOwner returns the storage owner for an actively readable
+// received resource. Cluster HTTP handlers use this before touching the local
+// filesystem so storage-owner routing can reach the node that holds the file.
+// The create operation authorizes the resource again after routing to close the
+// gap between this lookup and the filesystem access.
+func (s *ShareService) ReceivedResourceOwner(ctx context.Context, creator *user.User, resourceID string) (string, error) {
+	if creator == nil {
+		return "", fmt.Errorf("creator is required")
+	}
+	if s.sharedResourceAccess == nil {
+		return "", ErrReceivedResourceUnavailable
+	}
+	resource, err := s.sharedResourceAccess.Authorize(ctx, resourceID, creator.ID, "read", time.Now())
+	if err != nil {
+		if errors.Is(err, ErrSharedResourcePermissionDenied) {
+			return "", fmt.Errorf("%w: %v", ErrReceivedResourceForbidden, err)
+		}
+		return "", err
+	}
+	if strings.TrimSpace(resource.OwnerUserID) == "" {
+		return "", fmt.Errorf("shared resource owner is unavailable")
+	}
+	return resource.OwnerUserID, nil
 }
 
 // NewShareService 创建分享服务
@@ -68,36 +101,42 @@ type PublicShareEntry struct {
 // rechecked whenever the public link is resolved.
 func (s *ShareService) CreateFromReceivedResource(ctx context.Context, creator *user.User, resourceID, relativePath string, input ShareCreateInput) (*share.ShareItem, error) {
 	if s.sharedResourceAccess == nil {
-		return nil, fmt.Errorf("shared resource access service is unavailable")
+		return nil, ErrReceivedResourceUnavailable
 	}
 	resource, err := s.sharedResourceAccess.Authorize(ctx, resourceID, creator.ID, "read", time.Now())
 	if err != nil {
+		if errors.Is(err, ErrSharedResourcePermissionDenied) {
+			return nil, fmt.Errorf("%w: %v", ErrReceivedResourceForbidden, err)
+		}
 		return nil, err
 	}
 	owner, err := s.userRepo.FindByID(ctx, resource.OwnerUserID)
 	if err != nil {
 		return nil, err
 	}
+	if owner == nil {
+		return nil, ErrReceivedResourceUnavailable
+	}
 	cleanRelative := ""
 	if strings.TrimSpace(relativePath) != "" {
 		cleanRelative, err = normalizeSharePath(relativePath, "")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInvalidReceivedShareRequest, err)
 		}
 	}
 	resourcePath := path.Join("/", strings.TrimPrefix(resource.NormalizedPath, "/"), strings.TrimPrefix(cleanRelative, "/"))
 	fullPath := s.resolveFullPath(owner, resourcePath)
 	info, err := os.Stat(fullPath)
 	if err != nil || info.IsDir() {
-		return nil, fmt.Errorf("shared file not found")
+		return nil, ErrReceivedResourceFileMissing
 	}
 	expiresAt, err := input.Expiry.Resolve(time.Now())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidReceivedShareRequest, err)
 	}
 	mode, err := share.NormalizeMode(input.Mode)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidReceivedShareRequest, err)
 	}
 	item := share.NewResourceDerivedShareItem(owner.ID, owner.Username, creator.ID, resource.ID, resourcePath, info.Name(), mode, expiresAt)
 	if err := s.shareRepo.Create(ctx, item); err != nil {

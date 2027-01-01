@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/yeying-community/warehouse/internal/domain/sharegrant"
 	"github.com/yeying-community/warehouse/internal/infrastructure/repository"
 )
+
+var ErrSharedResourcePermissionDenied = errors.New("shared resource permission denied")
 
 // SharedResourceAccessService is the V3 operation-time authorization entry
 // point. It does not trust a permissions summary returned to a client.
@@ -28,7 +31,7 @@ func (s *SharedResourceAccessService) Authorize(ctx context.Context, resourceID,
 		return nil, err
 	}
 	if resource == nil || !sharegrant.Allows(grants, action, now) {
-		return nil, fmt.Errorf("permission denied")
+		return nil, ErrSharedResourcePermissionDenied
 	}
 	return resource, nil
 }

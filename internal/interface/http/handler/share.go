@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yeying-community/warehouse/internal/application/service"
 	"github.com/yeying-community/warehouse/internal/domain/auth"
@@ -17,9 +19,22 @@ import (
 	"go.uber.org/zap"
 )
 
+const PublicShareFromResourcePath = middleware.PublicShareFromResourcePath
+
+const (
+	publicShareDeriveRateLimit       int64 = 30
+	publicShareDeriveRateLimitScope        = "public-share-links:derive"
+	publicShareDeriveRateLimitWindow       = time.Minute
+)
+
+type PublicShareRateLimitStore interface {
+	Allow(context.Context, string, string, int64, time.Duration) (bool, time.Duration, error)
+}
+
 // ShareHandler 文件分享处理器
 type ShareHandler struct {
 	shareService *service.ShareService
+	rateLimiter  PublicShareRateLimitStore
 	logger       *zap.Logger
 }
 
@@ -29,6 +44,10 @@ func NewShareHandler(shareService *service.ShareService, logger *zap.Logger) *Sh
 		shareService: shareService,
 		logger:       logger,
 	}
+}
+
+func (h *ShareHandler) SetPublicShareRateLimiter(limiter PublicShareRateLimitStore) {
+	h.rateLimiter = limiter
 }
 
 // HandleCreate 创建分享链接
@@ -87,6 +106,10 @@ func (h *ShareHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ShareHandler) writeShareCreateResponse(w http.ResponseWriter, r *http.Request, item *share.ShareItem) {
+	h.writeShareCreateResponseWithStatus(w, r, item, http.StatusOK)
+}
+
+func (h *ShareHandler) writeShareCreateResponseWithStatus(w http.ResponseWriter, r *http.Request, item *share.ShareItem, status int) {
 	resp := map[string]any{
 		"token":         item.Token,
 		"name":          item.Name,
@@ -102,6 +125,7 @@ func (h *ShareHandler) writeShareCreateResponse(w http.ResponseWriter, r *http.R
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		h.logger.Error("failed to encode response", zap.Error(err))
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -109,13 +133,16 @@ func (h *ShareHandler) writeShareCreateResponse(w http.ResponseWriter, r *http.R
 }
 
 func (h *ShareHandler) HandleCreateFromReceivedResource(w http.ResponseWriter, r *http.Request) {
+	u, ok := middleware.GetUserFromContext(r.Context())
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		if ok {
+			h.auditReceivedShareDerive(r, u.ID, "", "method_not_allowed", http.StatusMethodNotAllowed)
+		}
+		middleware.WriteAPIError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 		return
 	}
-	u, ok := middleware.GetUserFromContext(r.Context())
 	if !ok {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		middleware.WriteAPIError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
 		return
 	}
 	var req struct {
@@ -125,16 +152,122 @@ func (h *ShareHandler) HandleCreateFromReceivedResource(w http.ResponseWriter, r
 		ExpiresValue int64  `json:"expiresValue"`
 		ExpiresUnit  string `json:"expiresUnit"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ResourceID) == "" {
-		http.Error(w, "resourceId is required", http.StatusBadRequest)
+	var decodeErr error
+	if middleware.HasStorageOwnerRouting(r.Context()) || r.URL.Path == PublicShareFromResourcePath {
+		decodeErr = decodeForwardableJSON(w, r, &req)
+	} else {
+		decodeErr = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if decodeErr != nil || strings.TrimSpace(req.ResourceID) == "" {
+		h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "invalid_argument", http.StatusBadRequest)
+		middleware.WriteAPIError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "resourceId is required")
 		return
 	}
+	if !middleware.IsStorageOwnerForwarded(r.Context()) {
+		if h.rateLimiter == nil {
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "rate_limit_unavailable", http.StatusServiceUnavailable)
+			middleware.WriteAPIError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "share creation is temporarily unavailable")
+			return
+		}
+		allowed, retryAfter, err := h.rateLimiter.Allow(r.Context(), publicShareDeriveRateLimitScope, u.ID, publicShareDeriveRateLimit, publicShareDeriveRateLimitWindow)
+		if err != nil {
+			if h.logger != nil {
+				h.logger.Warn("public share rate limit unavailable",
+					zap.String("request_id", middleware.RequestID(r.Context())),
+					zap.String("actor_user_id", u.ID),
+					zap.String("resource_id", auditResourceID(req.ResourceID)),
+					zap.Error(err))
+			}
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "rate_limit_unavailable", http.StatusServiceUnavailable)
+			middleware.WriteAPIError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "share creation is temporarily unavailable")
+			return
+		}
+		if !allowed {
+			seconds := int64((retryAfter + time.Second - 1) / time.Second)
+			if seconds < 1 {
+				seconds = 1
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "rate_limited", http.StatusTooManyRequests)
+			middleware.WriteAPIError(w, r, http.StatusTooManyRequests, "TOO_MANY_REQUESTS", "share creation rate limit exceeded")
+			return
+		}
+	}
+	ownerID, err := h.shareService.ReceivedResourceOwner(r.Context(), u, req.ResourceID)
+	if err != nil {
+		if errors.Is(err, service.ErrReceivedResourceForbidden) {
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "forbidden", http.StatusForbidden)
+			middleware.WriteAPIError(w, r, http.StatusForbidden, "FORBIDDEN", "resource is not currently readable")
+			return
+		}
+		if errors.Is(err, service.ErrReceivedResourceUnavailable) {
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "service_unavailable", http.StatusServiceUnavailable)
+			middleware.WriteAPIError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "shared resource service is temporarily unavailable")
+			return
+		}
+		if h.logger != nil {
+			h.logger.Error("failed to resolve received share owner", zap.Error(err),
+				zap.String("request_id", middleware.RequestID(r.Context())), zap.String("actor_user_id", u.ID))
+		}
+		h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "internal_error", http.StatusInternalServerError)
+		middleware.WriteAPIError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to resolve shared resource")
+		return
+	}
+	release, local := middleware.ServeStorageOwner(w, r, ownerID)
+	if !local {
+		return
+	}
+	defer release()
 	item, err := h.shareService.CreateFromReceivedResource(r.Context(), u, req.ResourceID, req.RelativePath, service.ShareCreateInput{Mode: req.Mode, Expiry: service.ShareExpiryInput{ExpiresValue: req.ExpiresValue, ExpiresUnit: req.ExpiresUnit}})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		switch {
+		case errors.Is(err, service.ErrReceivedResourceForbidden):
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "forbidden", http.StatusForbidden)
+			middleware.WriteAPIError(w, r, http.StatusForbidden, "FORBIDDEN", "resource is not currently readable")
+		case errors.Is(err, service.ErrReceivedResourceFileMissing):
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "not_found", http.StatusNotFound)
+			middleware.WriteAPIError(w, r, http.StatusNotFound, "NOT_FOUND", "shared file not found")
+		case errors.Is(err, service.ErrReceivedResourceUnavailable):
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "service_unavailable", http.StatusServiceUnavailable)
+			middleware.WriteAPIError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "shared resource service is temporarily unavailable")
+		case errors.Is(err, service.ErrInvalidReceivedShareRequest), errors.Is(err, share.ErrInvalidShare):
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "invalid_argument", http.StatusBadRequest)
+			middleware.WriteAPIError(w, r, http.StatusBadRequest, "INVALID_ARGUMENT", "share request is invalid")
+		default:
+			if h.logger != nil {
+				h.logger.Error("failed to create public share from received resource", zap.Error(err))
+			}
+			h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "internal_error", http.StatusInternalServerError)
+			middleware.WriteAPIError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create share")
+		}
 		return
 	}
-	h.writeShareCreateResponse(w, r, item)
+	h.auditReceivedShareDerive(r, u.ID, req.ResourceID, "created", http.StatusCreated)
+	h.writeShareCreateResponseWithStatus(w, r, item, http.StatusCreated)
+}
+
+func (h *ShareHandler) auditReceivedShareDerive(r *http.Request, actorID, resourceID, outcome string, status int) {
+	if h.logger == nil {
+		return
+	}
+	h.logger.Info("public share link derivation audit",
+		zap.String("event", "public_share.links.derive"),
+		zap.String("action", "derive"),
+		zap.String("outcome", outcome),
+		zap.Int("status", status),
+		zap.String("request_id", middleware.RequestID(r.Context())),
+		zap.String("actor_user_id", actorID),
+		zap.String("resource_id", auditResourceID(resourceID)),
+		zap.Time("occurred_at", time.Now().UTC()),
+	)
+}
+
+func auditResourceID(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 256 {
+		return value[:256]
+	}
+	return value
 }
 
 // HandleList 获取分享列表

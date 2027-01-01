@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -56,5 +57,62 @@ func TestRedisRejectsNonPositiveTTL(t *testing.T) {
 
 	if err := state.Set(context.Background(), "test", "no-ttl", "value", 0); err == nil {
 		t.Fatal("expected zero TTL to be rejected")
+	}
+}
+
+func TestRedisAllowUsesSharedFixedWindow(t *testing.T) {
+	rawURL := os.Getenv("WAREHOUSE_TEST_REDIS_URL")
+	if rawURL == "" {
+		t.Skip("WAREHOUSE_TEST_REDIS_URL is not set")
+	}
+	state, err := NewRedis(rawURL, fmt.Sprintf("warehouse:test:rate:%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id := fmt.Sprintf("user-%d", time.Now().UnixNano())
+	for index := 0; index < 2; index++ {
+		allowed, _, err := state.Allow(ctx, "share", id, 2, time.Minute)
+		if err != nil || !allowed {
+			t.Fatalf("request %d allowed=%v err=%v", index+1, allowed, err)
+		}
+	}
+	allowed, retryAfter, err := state.Allow(ctx, "share", id, 2, time.Minute)
+	if err != nil || allowed || retryAfter <= 0 || retryAfter > time.Minute {
+		t.Fatalf("over-limit request allowed=%v retryAfter=%s err=%v", allowed, retryAfter, err)
+	}
+	allowed, _, err = state.Allow(ctx, "share", id+"-other", 2, time.Minute)
+	if err != nil || !allowed {
+		t.Fatalf("separate user bucket allowed=%v err=%v", allowed, err)
+	}
+
+	const limit = 8
+	const callers = 32
+	concurrentID := fmt.Sprintf("concurrent-user-%d", time.Now().UnixNano())
+	var wait sync.WaitGroup
+	var mu sync.Mutex
+	allowedCount := 0
+	var firstErr error
+	for range callers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			allowed, _, err := state.Allow(ctx, "share", concurrentID, limit, time.Minute)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			if allowed {
+				allowedCount++
+			}
+		}()
+	}
+	wait.Wait()
+	if firstErr != nil || allowedCount != limit {
+		t.Fatalf("concurrent allowed count=%d want=%d err=%v", allowedCount, limit, firstErr)
 	}
 }

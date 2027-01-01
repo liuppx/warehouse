@@ -294,7 +294,7 @@ func (r *Router) Setup() http.Handler {
 
 	// 分享路由
 	mux.Handle("/api/v1/public/share/create", r.createAuthenticatedHandler(http.HandlerFunc(r.shareHandler.HandleCreate)))
-	mux.Handle("/api/v1/public/share/create-from-resource", r.createAuthenticatedHandler(http.HandlerFunc(r.shareHandler.HandleCreateFromReceivedResource)))
+	r.setupReceivedShareLinkRoute(mux)
 	mux.Handle("/api/v1/public/share/list", r.createAuthenticatedHandler(http.HandlerFunc(r.shareHandler.HandleList)))
 	mux.Handle("/api/v1/public/share/revoke", r.createAuthenticatedHandler(http.HandlerFunc(r.shareHandler.HandleRevoke)))
 	mux.HandleFunc("/api/v1/public/share/directory/", r.shareHandler.HandleDirectoryAccess)
@@ -339,6 +339,17 @@ func (r *Router) createAuthenticatedHandler(handler http.Handler) http.Handler {
 	authMiddleware := middleware.NewAuthMiddleware(r.authenticators, true, r.config.WebDAV.Prefix, r.logger)
 	authMiddleware.ActivityRepository = r.activityRepository
 	return authMiddleware.Handle(handler)
+}
+
+func (r *Router) createAuthenticatedAPIHandler(handler http.Handler) http.Handler {
+	authMiddleware := middleware.NewAuthMiddleware(r.authenticators, true, r.config.WebDAV.Prefix, r.logger)
+	authMiddleware.ActivityRepository = r.activityRepository
+	authMiddleware.APIErrorResponses = true
+	return authMiddleware.Handle(handler)
+}
+
+func (r *Router) setupReceivedShareLinkRoute(mux *http.ServeMux) {
+	mux.Handle(handler.PublicShareFromResourcePath, r.createAuthenticatedAPIHandler(http.HandlerFunc(r.shareHandler.HandleCreateFromReceivedResource)))
 }
 
 // createAdminHandler 创建管理员处理器

@@ -33,8 +33,31 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<T>
   })
 
   if (!response.ok) {
-    const error = await response.text()
-    throw new Error(error || `HTTP ${response.status}`)
+    const errorText = await response.text()
+    let message = errorText
+    let code: string | number | undefined
+    let requestId: string | undefined
+    try {
+      const payload = JSON.parse(errorText) as {
+        message?: unknown
+        code?: unknown
+        request_id?: unknown
+        requestId?: unknown
+      }
+      if (typeof payload.message === 'string') message = payload.message
+      if (typeof payload.code === 'string' || typeof payload.code === 'number') code = payload.code
+      if (typeof payload.request_id === 'string') requestId = payload.request_id
+      else if (typeof payload.requestId === 'string') requestId = payload.requestId
+    } catch {
+      // Existing endpoints may still return plain-text errors.
+    }
+    const error = new Error(message || `HTTP ${response.status}`) as Error & {
+      code?: string | number
+      requestId?: string
+    }
+    error.code = code
+    error.requestId = requestId
+    throw error
   }
 
   const text = await response.text()
@@ -450,7 +473,7 @@ export const shareApi = {
       viewCount: number
       downloadCount: number
       expiresAt?: string
-    }>('/api/v1/public/share/create-from-resource', { method: 'POST', body: payload })
+    }>('/api/v2/public/share/links:derive', { method: 'POST', body: payload })
   },
 
   list() {

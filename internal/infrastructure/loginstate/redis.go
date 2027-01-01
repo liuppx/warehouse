@@ -66,6 +66,31 @@ func (s *Redis) Set(ctx context.Context, scope, id, value string, ttl time.Durat
 	return stateError(s.client.Set(ctx, s.key(scope, id), value, ttl).Err())
 }
 
+var fixedWindowCounter = redis.NewScript(`
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return {count, redis.call('PTTL', KEYS[1])}
+`)
+
+// Allow consumes one request from a shared fixed-window bucket. The expiry is
+// set atomically with the first increment, so all Warehouse nodes observe the
+// same user limit without an in-memory fallback.
+func (s *Redis) Allow(ctx context.Context, scope, id string, limit int64, window time.Duration) (bool, time.Duration, error) {
+	if limit <= 0 || window <= 0 {
+		return false, 0, ErrUnavailable
+	}
+	result, err := fixedWindowCounter.Run(ctx, s.client, []string{s.key(scope, id)}, max(int64(1), window.Milliseconds())).Int64Slice()
+	if err != nil {
+		return false, 0, stateError(err)
+	}
+	if len(result) != 2 || result[1] < 0 {
+		return false, 0, ErrUnavailable
+	}
+	return result[0] <= limit, time.Duration(result[1]) * time.Millisecond, nil
+}
+
 // CompareAndSwap updates an exact value without extending its original TTL.
 // An empty replacement deletes the matched value.
 var compareAndSwap = redis.NewScript(`

@@ -15,3 +15,10 @@ func NewErrorResponse(code string, message string) *ErrorResponse {
 		Message: message,
 	}
 }
+
+// APIErrorResponse follows the community API contract used by new public APIs.
+type APIErrorResponse struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
