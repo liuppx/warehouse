@@ -11,6 +11,7 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | 接入 Warehouse 接口或文件协议 | [OpenAPI](openapi/README.md) → [WebDAV 请求链路](protocols/WebDAV请求链路.md)或 [S3 协议](protocols/S3协议.md) |
 | 让 Knowledge、Skill 或模型客户端访问资产 | [Knowledge 数据接入](integrations/Knowledge数据接入.md)或[大模型接入规范](integrations/大模型接入规范.md) → [资产 Tool 契约](integrations/资产Tool契约.md) → [Tool 凭证与授权](identity/Tool凭证与授权方案.md) |
 | 让社区应用从产品内发起 Warehouse 资产授权 | [社区应用授权 API 契约](integrations/应用授权API契约.md) |
+| 从收到的共享资源创建公开分享链接 | [公开分享 API 契约](integrations/公开分享API契约.md) |
 | 确认生产拓扑、安装、升级或排查故障 | [部署架构](architecture/部署架构.md) → [部署手册](operations/部署手册.md) → [运维手册](operations/运维手册.md) → [脚本说明](operations/scripts-specification.md) |
 | 评估公网入口故障与高可用方案 | [VIP 切换示例](architecture/部署架构.md#虚拟-ip-如何切换) → [双入口高可用部署图](architecture/部署架构.md#目标入口高可用拓扑) → [隔离演练结果](architecture/部署架构.md#隔离演练结果) |
 | 了解当前集群拓扑或评审后续能力 | [部署架构](architecture/部署架构.md#本地盘集群拓扑) → [本地盘集群方案](architecture/演进/本地盘集群方案.md) → [集群部署操作](operations/部署手册.md#本地盘集群部署) → [平台能力演进](architecture/演进/平台能力演进.md) |
@@ -23,7 +24,7 @@ Warehouse 为个人、应用和服务保存文件及对象，通过 Web、WebDAV
 | `architecture/演进/` | 集中维护[本地盘集群方案](architecture/演进/本地盘集群方案.md)、[平台能力演进](architecture/演进/平台能力演进.md)和[产品定位决策](architecture/演进/产品定位决策.md)。 |
 | `business/` | 定义[资产空间](business/资产空间.md)、[共享与授权](business/共享与授权.md)、[存储配额](business/存储配额.md)、[加密目录](business/加密目录.md)和[通知邮件](business/通知邮件.md)的业务规则。资源共享的受众和操作权限在本目录维护。 |
 | `identity/` | [身份认证](identity/身份认证.md)定义登录、令牌校验和访问身份。模型客户端的凭证范围、撤销等规则见 [Tool 凭证与授权](identity/Tool凭证与授权方案.md)。 |
-| `integrations/` | 外部系统依照 [Knowledge 数据接入](integrations/Knowledge数据接入.md)、[大模型接入规范](integrations/大模型接入规范.md)和[资产 Tool 契约](integrations/资产Tool契约.md)完成对接。 |
+| `integrations/` | 外部系统依照 [Knowledge 数据接入](integrations/Knowledge数据接入.md)、[大模型接入规范](integrations/大模型接入规范.md)、[资产 Tool 契约](integrations/资产Tool契约.md)、[社区应用授权 API 契约](integrations/应用授权API契约.md)和[公开分享 API 契约](integrations/公开分享API契约.md)完成对接。 |
 | `openapi/` | 对外 JSON HTTP API 的请求、响应和错误字段以 [OpenAPI 定义](openapi/warehouse.openapi.yaml)为准。校验、生成和预览见[接口契约说明](openapi/README.md)。 |
 | `operations/` | 运行参数以[配置模板](../config.yaml.template)为准。部署、升级和回滚见[部署手册](operations/部署手册.md)。巡检、接管、反向代理和排障见[运维手册](operations/运维手册.md)。 |
 | `protocols/` | 维护 Warehouse 的 [WebDAV 请求链路](protocols/WebDAV请求链路.md)和 [S3 兼容行为](protocols/S3协议.md)。 |
