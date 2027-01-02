@@ -1631,7 +1631,7 @@ paths:
       tags: [Public shares]
       operationId: derivePublicShareFromReceivedResource
       summary: 基于收到的共享资源创建公开分享链接
-      description: 面向已认证用户的 public API。该 v2 路径按社区 API 规范使用资源路径和冒号动作，取代已移除的 v1 create-from-resource 路径。根据共享资源 owner 的存储归属访问文件，并在创建时和每次公开访问时校验请求者的有效 read grant。撤销或过期后链接立即失效。
+      description: 面向已认证用户的 public API。该路径按社区 API 规范使用资源路径和冒号动作。根据共享资源 owner 的存储归属访问文件，并在创建时和每次公开访问时校验请求者的有效 read grant。撤销或过期后链接立即失效。
       security:
         - bearerAuth: []
         - authTokenCookie: []
