@@ -6988,6 +6988,9 @@ onBeforeUnmount(() => {
                   size="small"
                 >
                   <el-table-column prop="username" label="用户名" min-width="140" />
+                  <el-table-column label="创建时间" min-width="166" prop="created_at" sortable>
+                    <template #default="{ row }">{{ row.created_at ? formatTime(row.created_at) : '暂无记录' }}</template>
+                  </el-table-column>
                   <el-table-column label="账号状态" min-width="104">
                     <template #default="{ row }">
                       <el-tooltip :disabled="!row.disabled_at" :content="'停用时间 ' + formatTime(row.disabled_at)">
